@@ -17,8 +17,8 @@ const reading = Literata({
 
 export const metadata: Metadata = {
   title: {
-    default: "FlipHTML5 Scraper",
-    template: "%s — FlipHTML5 Scraper",
+    default: "LightNovel Scraper",
+    template: "%s — LightNovel Scraper",
   },
   description: "Read your FlipHTML5 light novels on any device.",
 };

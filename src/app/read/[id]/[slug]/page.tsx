@@ -60,7 +60,7 @@ type LibraryEntry = {
   lastPage: number | null;
 };
 
-const APP_NAME = "FlipHTML5 Scraper";
+const APP_NAME = "LightNovel Scraper";
 /** Must match `title.template` in `src/app/layout.tsx` (segment is inserted for `%s`). */
 const TITLE_SUFFIX = ` — ${APP_NAME}`;
 const PROGRESS_DEBOUNCE_MS = 1500;
