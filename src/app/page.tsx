@@ -892,8 +892,11 @@ export default function Home() {
           <div className="flex gap-2">
             <input
               id="book-url"
-              type="url"
+              // Not type="url": it would refuse links pasted without "https://",
+              // which the server accepts.
+              type="text"
               inputMode="url"
+              autoCapitalize="off"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://online.fliphtml5.com/…"

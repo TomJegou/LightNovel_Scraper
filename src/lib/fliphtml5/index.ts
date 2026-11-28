@@ -84,7 +84,7 @@ export async function fetchBookTitle(baseUrl: string): Promise<string | null> {
   }
 }
 
-type RawPage = {
+export type RawPage = {
   n?: string[];
   t?: string;
 };
@@ -95,7 +95,7 @@ type HtmlConfig = {
   [key: string]: unknown;
 };
 
-type BookConfig = {
+export type BookConfig = {
   totalPageCount?: number | string;
   largePath?: string | string[];
   normalPath?: string | string[];
@@ -139,23 +139,63 @@ function pickThumbPath(thumbPath: string | string[] | undefined): string | null 
   return null;
 }
 
+/** Host serving the book player and its files. */
+const READER_HOST = "online.fliphtml5.com";
+
 /**
- * Normalize a FlipHTML5 book URL into the canonical base.
- * Accepts any of:
+ * Hosts whose /<owner>/<book>/ links are only rewritten to READER_HOST,
+ * never fetched (fliphtml5.com answers bots with 403 anyway).
+ */
+const BOOK_PAGE_HOSTS = new Set<string>(["fliphtml5.com", "www.fliphtml5.com"]);
+
+/** fliphtml5.com sections whose first path segment is not a book owner. */
+const RESERVED_FIRST_SEGMENTS = new Set<string>([
+  "bookcase",
+  "explore",
+  "search",
+  "category",
+  "categories",
+  "tags",
+  "tag",
+  "blog",
+  "help",
+  "pricing",
+  "templates",
+  "features",
+  "login",
+  "signup",
+  "user",
+  "homepage",
+]);
+
+/**
+ * Normalize a FlipHTML5 book URL into the canonical base
+ * https://online.fliphtml5.com/<owner>/<book>/. Accepts, among others:
  *   https://online.fliphtml5.com/eogmc/laiw/
  *   https://online.fliphtml5.com/eogmc/laiw/?1776439280#p=1
  *   https://online.fliphtml5.com/eogmc/laiw/index.html
+ *   http://online.fliphtml5.com/eogmc/laiw
+ *   online.fliphtml5.com/eogmc/laiw            (no scheme)
+ *   https://fliphtml5.com/eogmc/laiw/           (book page)
+ *   https://fliphtml5.com/eogmc/laiw/Some-Title/
+ *   https://www.fliphtml5.com/eogmc/laiw/
  */
 export function normalizeBookUrl(input: string): { baseUrl: string; bookId: string } {
   const trimmed = input.trim();
+  // A pasted link without scheme ("online.fliphtml5.com/…", "fliphtml5.com/…").
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   let u: URL;
   try {
-    u = new URL(trimmed);
+    u = new URL(withScheme);
   } catch {
     throw new Error(`Invalid URL: ${input}`);
   }
 
-  if (u.protocol !== "https:" || !ALLOWED_UPSTREAM_HOSTS.has(u.hostname.toLowerCase())) {
+  const host = u.hostname.toLowerCase();
+  if (
+    (u.protocol !== "https:" && u.protocol !== "http:") ||
+    !(BOOK_PAGE_HOSTS.has(host) || ALLOWED_UPSTREAM_HOSTS.has(host))
+  ) {
     throw new Error(`Unsupported host: ${u.hostname}`);
   }
 
@@ -166,10 +206,16 @@ export function normalizeBookUrl(input: string): { baseUrl: string; bookId: stri
     );
   }
   const [owner, book] = segments;
+  if (RESERVED_FIRST_SEGMENTS.has(owner.toLowerCase())) {
+    throw new Error("This is a FlipHTML5 bookcase or site page, not a book: open the book and copy its link.");
+  }
   if (!/^[a-z0-9_-]{1,64}$/i.test(owner) || !/^[a-z0-9_-]{1,64}$/i.test(book)) {
     throw new Error("URL contains unexpected characters in owner/book segments.");
   }
-  const baseUrl = `${u.protocol}//${u.host}/${owner}/${book}/`;
+  // Whatever the pasted form (http, www., the fliphtml5.com book page with
+  // its title slug, static.…), the reader lives on online.fliphtml5.com.
+  // Nothing is fetched from the pasted host itself.
+  const baseUrl = `https://${READER_HOST}/${owner}/${book}/`;
   return { baseUrl, bookId: `${owner}/${book}` };
 }
 
@@ -221,6 +267,75 @@ function parseTrailingJson<T>(text: string, closer: "}" | "]"): T | null {
   } catch {
     return null;
   }
+}
+
+/** Resolve, or null (with a warning) if the path is unusable. */
+function tryResolve(
+  rel: string | null,
+  baseUrl: string,
+  dir: string | null,
+  what: string,
+  warnings: string[],
+): string | null {
+  if (!rel) return null;
+  try {
+    return resolveAsset(rel, baseUrl, dir);
+  } catch (e) {
+    warnings.push(`${what}: ${(e as Error).message} (${rel.slice(0, 80)})`);
+    return null;
+  }
+}
+
+/**
+ * Turn the decrypted page list into absolute URLs. Tolerant per page so one
+ * odd entry does not lose the whole book (page numbering must stay intact:
+ * the reader, progress and text mode all count on index = page - 1):
+ *   - large image missing or unusable → the thumbnail is used instead;
+ *   - thumbnail missing or unusable → the large image is used;
+ *   - SVG overlay unusable → dropped (the page still has its image).
+ * Only a page with no usable image at all fails the book.
+ */
+export function buildPages(
+  rawPages: RawPage[],
+  bookConfig: BookConfig,
+  baseUrl: string,
+): { pages: FlipPage[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const thumbDir = pickThumbPath(bookConfig.thumbPath);
+  const largeDir = pickPathFor(0, bookConfig.normalPath, bookConfig.largePath);
+  const overlayDir = pickPathFor(1, bookConfig.normalPath, bookConfig.largePath);
+  const pad = Math.max(4, String(rawPages.length).length);
+
+  const pages = rawPages.map((p, i): FlipPage => {
+    const label = String(i + 1).padStart(pad, "0");
+    // `n` can be a single-element array (legacy format) or a multi-element
+    // array where each entry corresponds to a different asset kind:
+    //   n[0] = webp (background illustration) — always renderable
+    //   n[1] = svg (text layer) — optional overlay composed client-side by
+    //          the official player, stacked on the webp by our reader.
+    const nArr = Array.isArray(p?.n) ? p.n : [];
+    const firstImage = typeof nArr[0] === "string" && nArr[0].length > 0 ? nArr[0] : null;
+    const overlay =
+      typeof nArr[1] === "string" && /\.svg(?:[?#]|$)/i.test(nArr[1]) ? nArr[1] : null;
+    const t = typeof p?.t === "string" && p.t.length > 0 ? p.t : null;
+
+    const large = tryResolve(firstImage, baseUrl, largeDir, `page ${label} large`, warnings);
+    const thumb = tryResolve(t, baseUrl, thumbDir, `page ${label} thumb`, warnings);
+    if (!firstImage) warnings.push(`page ${label}: no large image, using the thumbnail`);
+    if (!large && !thumb) {
+      throw new Error(`Page ${i + 1} has no usable image`);
+    }
+    const page: FlipPage = {
+      index: i,
+      pageNumber: label,
+      largeUrl: (large ?? thumb)!,
+      thumbUrl: (thumb ?? large)!,
+    };
+    const overlayUrl = tryResolve(overlay, baseUrl, overlayDir, `page ${label} overlay`, warnings);
+    if (overlayUrl) page.overlayUrl = overlayUrl;
+    return page;
+  });
+  return { pages, warnings };
 }
 
 /**
@@ -284,43 +399,11 @@ export async function fetchBookPages(inputUrl: string): Promise<FlipBook> {
 
   const totalPageCount =
     Number(bookConfig.totalPageCount ?? 0) || rawPages.length;
-  const thumbDir = pickThumbPath(bookConfig.thumbPath);
-
-  const pad = Math.max(4, String(rawPages.length).length);
-  const pages: FlipPage[] = rawPages.map((p, i) => {
-    // `n` can be a single-element array (legacy format) or a multi-element
-    // array where each entry corresponds to a different asset kind:
-    //   n[0] = webp (background illustration) — always renderable
-    //   n[1] = svg (text layer) — optional overlay composed client-side by
-    //          the official player. When present, we flatten it onto the
-    //          webp so our cache stays one file per page.
-    const nArr = Array.isArray(p.n) ? p.n : [];
-    const firstImage = typeof nArr[0] === "string" ? nArr[0] : null;
-    const overlay =
-      typeof nArr[1] === "string" && /\.svg(?:[?#]|$)/i.test(nArr[1])
-        ? nArr[1]
-        : null;
-    const t = typeof p.t === "string" ? p.t : null;
-    if (!firstImage) {
-      throw new Error(`Missing large image for page index ${i}`);
-    }
-    const largeDir = pickPathFor(0, bookConfig.normalPath, bookConfig.largePath);
-    const overlayDir = overlay
-      ? pickPathFor(1, bookConfig.normalPath, bookConfig.largePath)
-      : null;
-    const page: FlipPage = {
-      index: i,
-      pageNumber: String(i + 1).padStart(pad, "0"),
-      largeUrl: resolveAsset(firstImage, baseUrl, largeDir),
-      thumbUrl: t
-        ? resolveAsset(t, baseUrl, thumbDir)
-        : resolveAsset(firstImage, baseUrl, largeDir),
-    };
-    if (overlay) {
-      page.overlayUrl = resolveAsset(overlay, baseUrl, overlayDir);
-    }
-    return page;
-  });
+  const { pages, warnings } = buildPages(rawPages, bookConfig, baseUrl);
+  if (warnings.length > 0) {
+    console.warn(`fliphtml5 ${bookId}: ${warnings.length} page asset(s) fixed up`);
+    for (const w of warnings.slice(0, 5)) console.warn("  ", w);
+  }
 
   const slug = slugify(title, bookId);
 

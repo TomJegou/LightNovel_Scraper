@@ -1,0 +1,34 @@
+{
+  "source": "https://online.fliphtml5.com/eogmc/szvx/",
+  "pagesFormat": "encrypted",
+  "totalPages": 236,
+  "bookConfig": {
+    "totalPageCount": 236,
+    "largePath": "files/large/",
+    "normalPath": [
+      "files/large/"
+    ],
+    "thumbPath": "files/thumb/",
+    "searchTextJS": "files/search/search_config.js"
+  },
+  "rawPages": [
+    {
+      "n": [
+        "e85b3c5dcefb682ff9ef721d95f33fff.webp"
+      ],
+      "t": ".\\/files\\/thumb\\/dce77f90231d1ddae896c2de87bf2b5c.webp"
+    },
+    {
+      "n": [
+        "a9bce14c2e7b2375350cad96f2dd1181.webp"
+      ],
+      "t": ".\\/files\\/thumb\\/eed2d8eddd6c2e5a27d2c53e4c49b973.webp"
+    },
+    {
+      "n": [
+        "3478e2b3fea314ca862a76f957c9d28e.webp"
+      ],
+      "t": ".\\/files\\/thumb\\/f5d1ba47a9ad1b2e02bda41a00ec580a.webp"
+    }
+  ]
+}

@@ -54,7 +54,16 @@ Emscripten-obfuscated payloads:
 Both are decrypted on the server by running the original `deString.js`
 WebAssembly module in an isolated Node `vm` context
 (`src/lib/fliphtml5/decoder.ts`). Image URLs are then resolved against the
-book's base URL and exposed through a typed API.
+book's base URL and exposed through a typed API (`buildPages`).
+
+Resolution is tolerant per page, without ever renumbering pages (the
+reader, progress and text mode rely on index = page − 1): double-escaped
+paths (`.\/files\/thumb\/…`) are unescaped, a missing or unusable large
+image falls back to the thumbnail and vice versa, and an SVG overlay that
+cannot be used is dropped. Only a page with no usable image fails the
+book. Assets outside the host allowlist are never fetched. Fixups are
+logged (`fliphtml5 <owner>/<book>: N page asset(s) fixed up`).
+`test/fixtures/` holds real decrypted samples of each layout met so far.
 
 ```
 Home scan   ──► /api/resolve  ──► fetch <title> HTML ─► upsert book ─► id + slug
@@ -75,9 +84,19 @@ once the reader route mounts, which keeps the home page responsive.
 
 ## Requirements
 
-- Node.js **20.9+** (tested with Node 24).
-- A FlipHTML5 book URL, e.g.
-  `https://online.fliphtml5.com/<owner>/<book>/`.
+- Node.js **20.9+** (tested with Node 24). `npm test` needs **22.18+**
+  (native TypeScript type stripping and `module.registerHooks`).
+- A FlipHTML5 book URL. Every form below is rewritten to
+  `https://online.fliphtml5.com/<owner>/<book>/` (the pasted host itself is
+  never fetched):
+  - `https://online.fliphtml5.com/<owner>/<book>/`, with or without
+    `#p=12`, `?123`, `index.html`, or a link to one of its files;
+  - `http://…`, or no scheme at all (`online.fliphtml5.com/<owner>/<book>`);
+  - the book page `https://fliphtml5.com/<owner>/<book>/` (with or without
+    its title slug, `www.` included).
+
+  Bookcases (`fliphtml5.com/bookcase/…`) and other site pages are refused
+  with an explicit message: they list books, they are not one.
 
 ## Local development
 
@@ -100,6 +119,7 @@ Then open [http://localhost:3000](http://localhost:3000) and sign in.
 | `npm run build`  | Production build (emits a `standalone` bundle)   |
 | `npm run start`  | Run the production build locally                 |
 | `npm run lint`   | Lint with ESLint                                  |
+| `npm test`       | Unit tests (`node:test`, no network, no database) |
 | `npm run admin -- <cmd>` | Admin CLI (see _Accounts_)               |
 
 ## Accounts

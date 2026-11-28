@@ -7,7 +7,8 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "admin": "node --env-file-if-exists=.env bin/admin.mjs"
+    "admin": "node --env-file-if-exists=.env bin/admin.mjs",
+    "test": "node --no-warnings --import ./test/setup.mjs --test \"test/*.test.ts\""
   },
   "dependencies": {
     "jszip": "^3.10.1",

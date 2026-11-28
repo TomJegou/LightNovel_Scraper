@@ -1,0 +1,34 @@
+{
+  "source": "https://online.fliphtml5.com/eogmc/laiw/",
+  "pagesFormat": "encrypted",
+  "totalPages": 261,
+  "bookConfig": {
+    "totalPageCount": 261,
+    "largePath": "files/large/",
+    "normalPath": [
+      "files/large/"
+    ],
+    "thumbPath": "files/thumb/",
+    "searchTextJS": "files/search/search_config.js"
+  },
+  "rawPages": [
+    {
+      "n": [
+        "./files/large/e7b4134401cfe10a7a4fb93a6f4d333d.webp"
+      ],
+      "t": "./files/thumb/6b414b5ac53a4c809ed49cb70b1420b9.webp"
+    },
+    {
+      "n": [
+        "./files/large/2bdde03f6b9c93b8f56a9f77a1a5136c.webp"
+      ],
+      "t": "./files/thumb/e5de2e95102b1ed31c3edbcd9701b6f0.webp"
+    },
+    {
+      "n": [
+        "./files/large/fa7674a88b1ff1139a00caf969933a8c.webp"
+      ],
+      "t": "./files/thumb/ae3e02c14eb0bd7dc27d63de85a8ffd7.webp"
+    }
+  ]
+}
