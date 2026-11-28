@@ -100,3 +100,13 @@ export const ImageIcon = (p: IconProps) => (
     <path d="m21 15-5-5L5 21" />
   </Base>
 );
+export const SortIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M3 6h13M3 12h9M3 18h5M18 9V20M15 17l3 3 3-3" />
+  </Base>
+);
+export const ChevronDownIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="m6 9 6 6 6-6" />
+  </Base>
+);

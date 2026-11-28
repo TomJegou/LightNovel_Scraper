@@ -6,7 +6,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { AppHeader } from "@/components/AppHeader";
 import { BookCover } from "@/components/BookCover";
-import { PlusIcon, SearchIcon, TrashIcon } from "@/components/icons";
+import {
+  ChevronDownIcon,
+  PlusIcon,
+  SearchIcon,
+  SortIcon,
+  TrashIcon,
+} from "@/components/icons";
 import { button, cn, input } from "@/components/ui";
 
 type LibraryEntry = {
@@ -45,6 +51,19 @@ function errorMessageFromCode(code: string | null): string | null {
 }
 
 const titleOf = (e: LibraryEntry) => e.title ?? e.bookId;
+
+// "Vol. 2" before "Vol. 10".
+const byTitle = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+const SORT_KEY = "ln.librarySort";
+const SORTS = {
+  read: { label: "Last read", compare: (a: LibraryEntry, b: LibraryEntry) => b.lastReadAt - a.lastReadAt },
+  added: { label: "Recently added", compare: (a: LibraryEntry, b: LibraryEntry) => b.firstSeenAt - a.firstSeenAt },
+  oldest: { label: "Oldest added", compare: (a: LibraryEntry, b: LibraryEntry) => a.firstSeenAt - b.firstSeenAt },
+  az: { label: "Title A–Z", compare: (a: LibraryEntry, b: LibraryEntry) => byTitle.compare(titleOf(a), titleOf(b)) },
+  za: { label: "Title Z–A", compare: (a: LibraryEntry, b: LibraryEntry) => byTitle.compare(titleOf(b), titleOf(a)) },
+} as const;
+type SortKey = keyof typeof SORTS;
 const readHref = (e: LibraryEntry) =>
   `/read/${e.id}/${encodeURIComponent(e.slug)}?p=${e.lastPage ?? 1}`;
 const percent = (e: LibraryEntry) =>
@@ -155,6 +174,26 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [library, setLibrary] = useState<LibraryEntry[] | null>(null);
   const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<SortKey>("read");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SORT_KEY) as SortKey | null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore preference once
+      if (saved && saved in SORTS) setSort(saved);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const changeSort = (next: SortKey) => {
+    setSort(next);
+    try {
+      localStorage.setItem(SORT_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
 
   // `?error=<code>` set by the reader on redirect.
   useEffect(() => {
@@ -242,10 +281,11 @@ export default function Home() {
   );
 
   const visible = useMemo(() => {
+    if (!library) return library;
     const q = filter.trim().toLowerCase();
-    if (!library || !q) return library;
-    return library.filter((e) => titleOf(e).toLowerCase().includes(q));
-  }, [library, filter]);
+    const matches = q ? library.filter((e) => titleOf(e).toLowerCase().includes(q)) : library;
+    return [...matches].sort(SORTS[sort].compare);
+  }, [library, filter, sort]);
 
   return (
     <div className="min-h-dvh">
@@ -290,7 +330,7 @@ export default function Home() {
         {continueEntry && !filter && <ContinueCard entry={continueEntry} />}
 
         <section className="space-y-4">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
             <h1 className="text-xl font-semibold tracking-tight">Library</h1>
             {library && (
               <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted">
@@ -298,8 +338,32 @@ export default function Home() {
               </span>
             )}
             <div className="flex-1" />
+            {library && library.length > 1 && (
+              <label className="relative flex items-center">
+                <span className="sr-only">Sort by</span>
+                <SortIcon
+                  size={15}
+                  className="pointer-events-none absolute left-2.5 text-subtle"
+                />
+                <select
+                  value={sort}
+                  onChange={(e) => changeSort(e.target.value as SortKey)}
+                  className={cn(input, "h-9 w-auto cursor-pointer appearance-none pl-8 pr-8")}
+                >
+                  {(Object.keys(SORTS) as SortKey[]).map((k) => (
+                    <option key={k} value={k}>
+                      {SORTS[k].label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDownIcon
+                  size={15}
+                  className="pointer-events-none absolute right-2.5 text-subtle"
+                />
+              </label>
+            )}
             {library && library.length > 4 && (
-              <div className="relative w-40 sm:w-56">
+              <div className="relative w-full sm:w-56">
                 <SearchIcon
                   size={15}
                   className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
