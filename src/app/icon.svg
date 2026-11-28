@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#4f46e5"/>
+  <!-- Open book: two filled pages, the indigo gap is the spine. -->
+  <path fill="#ffffff" d="M9 19.5C17 16 25 16.5 30.5 21V49C25 45 17 44.5 9 47.5Z"/>
+  <path fill="#ffffff" d="M55 19.5C47 16 39 16.5 33.5 21V49C39 45 47 44.5 55 47.5Z"/>
+  <!-- Text lines -->
+  <g fill="none" stroke="#4f46e5" stroke-width="2.4" stroke-linecap="round">
+    <path d="M14 26.5C18 25.3 22 25.5 25.5 27"/>
+    <path d="M14 33C18 31.8 22 32 25.5 33.5"/>
+    <path d="M14 39.5C18 38.3 22 38.5 25.5 40"/>
+    <path d="M50 26.5C46 25.3 42 25.5 38.5 27"/>
+    <path d="M50 33C46 31.8 42 32 38.5 33.5"/>
+    <path d="M50 39.5C46 38.3 42 38.5 38.5 40"/>
+  </g>
+</svg>
