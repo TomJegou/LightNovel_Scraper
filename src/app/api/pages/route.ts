@@ -1,7 +1,12 @@
 import { NextRequest } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { ensureBookText } from "@/lib/book-text";
-import { ensureBookPagesOnDisk, tryFlipBookFromDiskCache } from "@/lib/book-cache";
+import {
+  ensureBookPagesOnDisk,
+  removeBookCache,
+  tryFlipBookFromDiskCache,
+} from "@/lib/book-cache";
+import { findDuplicateOf, mergeBookInto } from "@/lib/dedupe";
 import { fetchBookPages, normalizeBookUrl } from "@/lib/fliphtml5";
 import { getBook, upsertBook } from "@/lib/library";
 import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
@@ -48,6 +53,43 @@ export async function POST(req: NextRequest) {
       console.error("library upsert failed:", err);
     }
 
+    // Page text (search index) for the text reader; cheap, single file.
+    // Fetched before the images: it gives the fingerprint used to spot a
+    // book already stored under another FlipHTML5 address.
+    if (libraryId !== null) {
+      try {
+        await ensureBookText(libraryId, book.baseUrl, book.searchTextUrl);
+      } catch (err) {
+        console.warn("book-text failed:", err);
+      }
+      try {
+        const otherId = await findDuplicateOf(libraryId);
+        if (otherId !== null) {
+          // The oldest copy wins: its id, cover and disk cache are kept.
+          const keepId = Math.min(otherId, libraryId);
+          const dupId = Math.max(otherId, libraryId);
+          await mergeBookInto(dupId, keepId);
+          removeBookCache(dupId);
+          console.info(`duplicate: book ${dupId} merged into ${keepId} (${book.baseUrl})`);
+          if (dupId === libraryId) {
+            const kept = await getBook(keepId, user.id);
+            if (kept) {
+              return Response.json({
+                duplicateOf: {
+                  id: kept.id,
+                  slug: kept.slug,
+                  title: kept.title,
+                  lastPage: kept.lastPage,
+                },
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.error("duplicate check failed:", err);
+      }
+    }
+
     let pagesCached = false;
     if (libraryId !== null && book.pages.length > 0) {
       const expectedAssets =
@@ -67,15 +109,6 @@ export async function POST(req: NextRequest) {
         }
       } catch (err) {
         console.error("book-cache failed:", err);
-      }
-    }
-
-    // Page text (search index) for the text reader; cheap, single file.
-    if (libraryId !== null) {
-      try {
-        await ensureBookText(libraryId, book.baseUrl, book.searchTextUrl);
-      } catch (err) {
-        console.warn("book-text failed:", err);
       }
     }
 

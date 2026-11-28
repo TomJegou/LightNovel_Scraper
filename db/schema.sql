@@ -64,3 +64,25 @@ CREATE TABLE IF NOT EXISTS book_pages_text (
   raw     TEXT NOT NULL,
   PRIMARY KEY (book_id, page)
 );
+
+-- v4: duplicate detection. SHA-256 of the normalised text of every page
+-- (NULL when the book has no or too little text). Not unique: duplicates
+-- found at scan time are merged in code.
+ALTER TABLE books ADD COLUMN IF NOT EXISTS fingerprint TEXT;
+CREATE INDEX IF NOT EXISTS idx_books_fingerprint ON books(fingerprint);
+
+-- v4: per-user folders (tree) and per-user book title.
+CREATE TABLE IF NOT EXISTS folders (
+  id         SERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id  INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_folders_name
+  ON folders(user_id, COALESCE(parent_id, 0), lower(name));
+
+ALTER TABLE user_books ADD COLUMN IF NOT EXISTS custom_title TEXT;
+ALTER TABLE user_books ADD COLUMN IF NOT EXISTS folder_id INTEGER
+  REFERENCES folders(id) ON DELETE SET NULL;

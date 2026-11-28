@@ -6,9 +6,14 @@ export type LibraryEntry = {
   id: number;
   baseUrl: string;
   bookId: string;
+  /** Title shown to the current user: their custom title, else the book's. */
   title: string | null;
+  /** Title scraped from FlipHTML5 (shared by every user). */
+  originalTitle: string | null;
   slug: string;
   totalPages: number;
+  /** Current user's folder, null = library root. */
+  folderId: number | null;
   /** Has a cover (first page thumbnail), served by /api/cover/:id. */
   hasCover: boolean;
   /** When the current user added it to their library. */
@@ -27,6 +32,8 @@ type BookRow = {
   slug: string;
   total_pages: number;
   cover_url: string | null;
+  custom_title: string | null;
+  folder_id: number | null;
   added_at: Date;
   last_page: number | null;
   progress_updated_at: Date | null;
@@ -37,9 +44,11 @@ function rowToEntry(row: BookRow): LibraryEntry {
     id: row.id,
     baseUrl: row.base_url,
     bookId: row.book_id,
-    title: row.title,
+    title: row.custom_title ?? row.title,
+    originalTitle: row.title,
     slug: row.slug,
     totalPages: row.total_pages,
+    folderId: row.folder_id,
     hasCover: row.cover_url !== null,
     firstSeenAt: row.added_at.getTime(),
     lastReadAt: (row.progress_updated_at ?? row.added_at).getTime(),
@@ -50,7 +59,7 @@ function rowToEntry(row: BookRow): LibraryEntry {
 /** Books in the user's library ($1 = user id), with their progress. */
 const SELECT_USER_BOOKS = `
   SELECT b.id, b.base_url, b.book_id, b.title, b.slug, b.total_pages, b.cover_url,
-         ub.added_at, p.last_page, p.updated_at AS progress_updated_at
+         ub.custom_title, ub.folder_id, ub.added_at, p.last_page, p.updated_at AS progress_updated_at
   FROM user_books ub
   JOIN books b ON b.id = ub.book_id
   LEFT JOIN reading_progress p ON p.book_id = b.id AND p.user_id = ub.user_id
@@ -124,7 +133,7 @@ export async function upsertBook(input: UpsertInput, userId: number): Promise<nu
   return row.id;
 }
 
-export async function listBooks(userId: number, limit = 50): Promise<LibraryEntry[]> {
+export async function listBooks(userId: number, limit = 1000): Promise<LibraryEntry[]> {
   const rows = await query<BookRow>(
     `${SELECT_USER_BOOKS}
      ORDER BY COALESCE(p.updated_at, ub.added_at) DESC
@@ -178,6 +187,48 @@ export async function removeFromLibrary(
   } finally {
     client.release();
   }
+}
+
+export const MAX_TITLE_LENGTH = 200;
+
+export type UpdateResult = "ok" | "not-found" | "bad-folder";
+
+/**
+ * Per-user changes to a book of their library. `title: null` (or blank)
+ * restores the original title; `folderId: null` moves it to the root.
+ */
+export async function updateUserBook(
+  userId: number,
+  bookId: number,
+  changes: { title?: string | null; folderId?: number | null },
+): Promise<UpdateResult> {
+  if (typeof changes.folderId === "number") {
+    const owned = await query(`SELECT 1 FROM folders WHERE id = $1 AND user_id = $2`, [
+      changes.folderId,
+      userId,
+    ]);
+    if (owned.length === 0) return "bad-folder";
+  }
+  const sets: string[] = [];
+  const params: unknown[] = [userId, bookId];
+  if (changes.title !== undefined) {
+    params.push(changes.title?.replace(/\s+/g, " ").trim() || null);
+    sets.push(`custom_title = $${params.length}`);
+  }
+  if (changes.folderId !== undefined) {
+    params.push(changes.folderId);
+    sets.push(`folder_id = $${params.length}`);
+  }
+  if (sets.length === 0) {
+    return (await getBook(bookId, userId)) ? "ok" : "not-found";
+  }
+  const rows = await query(
+    `UPDATE user_books SET ${sets.join(", ")}
+     WHERE user_id = $1 AND book_id = $2
+     RETURNING book_id`,
+    params,
+  );
+  return rows.length > 0 ? "ok" : "not-found";
 }
 
 /** Returns false if the book is not in the user's library. */

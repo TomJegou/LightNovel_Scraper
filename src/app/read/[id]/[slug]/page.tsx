@@ -60,6 +60,9 @@ type LibraryEntry = {
   lastPage: number | null;
 };
 
+/** /api/pages answer when the scanned book was a copy of one already stored. */
+type DuplicateOf = { id: number; slug: string; title: string | null; lastPage: number | null };
+
 const APP_NAME = "LightNovel Scraper";
 /** Must match `title.template` in `src/app/layout.tsx` (segment is inserted for `%s`). */
 const TITLE_SUFFIX = ` — ${APP_NAME}`;
@@ -109,6 +112,7 @@ export default function ReaderPage() {
     "bootstrapping",
   );
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // "text" = reflowable text from FlipHTML5's search index; "image" = page scans.
   const [mode, setMode] = useState<"image" | "text">("image");
 
@@ -209,7 +213,8 @@ export default function ReaderPage() {
         if (cancelled) return;
         const pagesPayload = (await pagesRes.json()) as
           | FlipBook
-          | { error: string };
+          | { error: string }
+          | { duplicateOf: DuplicateOf };
         if (!pagesRes.ok) {
           throw new Error(
             "error" in pagesPayload
@@ -218,7 +223,19 @@ export default function ReaderPage() {
           );
         }
         if (cancelled) return;
+        // Same book (same text) already stored under another address: the
+        // server merged this copy into it, open that one instead.
+        if ("duplicateOf" in pagesPayload) {
+          const d = pagesPayload.duplicateOf;
+          router.replace(
+            `/read/${d.id}/${encodeURIComponent(d.slug)}?p=${d.lastPage ?? 1}&dup=1`,
+          );
+          return;
+        }
         const fb = pagesPayload as FlipBook;
+        if (new URL(window.location.href).searchParams.has("dup")) {
+          setNotice("This book was already in your library: opened the copy you have.");
+        }
         setBook(fb);
         setStatus("ready");
       } catch (e) {
@@ -327,7 +344,8 @@ export default function ReaderPage() {
 
   // Tab title: only update once we have a label (avoid clobbering SSR metadata).
   useLayoutEffect(() => {
-    const base = book?.title ?? entry?.title ?? entry?.bookId;
+    // The library entry carries the user's custom title, if any.
+    const base = entry?.title ?? book?.title ?? entry?.bookId;
     if (!base?.trim()) return;
 
     if (book && currentPage) {
@@ -380,7 +398,7 @@ export default function ReaderPage() {
   }, [router]);
 
   const displayTitle =
-    book?.title ?? entry?.title ?? entry?.bookId ?? "Loading…";
+    entry?.title ?? book?.title ?? entry?.bookId ?? "Loading…";
   const totalPages = book?.pages.length ?? entry?.totalPages ?? 0;
 
   if (!idIsValid) {
@@ -447,6 +465,21 @@ export default function ReaderPage() {
         {error && book && (
           <div role="alert" className="border-t border-danger/30 bg-danger-soft px-4 py-2 text-xs text-danger">
             {error}
+          </div>
+        )}
+        {notice && (
+          <div
+            role="status"
+            className="flex items-center gap-3 border-t border-accent/30 bg-accent-soft px-4 py-2 text-xs text-fg"
+          >
+            <span className="flex-1">{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="font-medium text-accent hover:underline"
+            >
+              OK
+            </button>
           </div>
         )}
       </header>

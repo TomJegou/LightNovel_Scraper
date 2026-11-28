@@ -1,5 +1,7 @@
 import { NextRequest } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { backfillFingerprints } from "@/lib/dedupe";
+import { listFolders } from "@/lib/folders";
 import { listBooks } from "@/lib/library";
 import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
 
@@ -13,8 +15,11 @@ export async function GET(req: NextRequest) {
   if (user instanceof Response) return user;
 
   try {
-    const entries = await listBooks(user.id, 50);
-    return Response.json({ entries });
+    // Books scanned before duplicate detection get their fingerprint here
+    // (text is already in the DB). Failure must not break the listing.
+    await backfillFingerprints().catch((err) => console.warn("fingerprint backfill failed:", err));
+    const [entries, folders] = await Promise.all([listBooks(user.id), listFolders(user.id)]);
+    return Response.json({ entries, folders });
   } catch (e) {
     return Response.json(
       { error: sanitizeError(e, "Failed to read library") },

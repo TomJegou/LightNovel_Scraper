@@ -25,6 +25,12 @@ renders them in a clean, keyboard-navigable viewer.
 - **Library & resume**: scanned books are stored in **PostgreSQL**; the
   reading position is saved **per user on the server**, so you resume on
   any device (phone, PC…).
+- **Folders & renaming**: organise your library in folders and subfolders
+  (drag & drop or "Move to…"), and give any book your own title. Both are
+  per user.
+- **Duplicate detection**: a book whose text matches one already stored
+  (same volume uploaded at another FlipHTML5 address) is merged into it
+  instead of being downloaded again (see _Duplicates_).
 - **On-disk mirror**: after each successful full scrape, **large and thumb**
   `.webp` files are copied to `BOOK_CACHE_DIR` (same Docker volume as the
   DB by default). The reader serves them locally when complete, so you can
@@ -291,8 +297,8 @@ server from abuse.
 
 ### `GET /api/library`
 
-Returns the list of previously scanned books, sorted by most recent
-access. Capped at 50 entries.
+Returns the signed-in user's books (most recent access first, up to
+1000) and folders.
 
 ```json
 {
@@ -301,18 +307,23 @@ access. Capped at 50 entries.
       "id": 1,
       "baseUrl": "https://online.fliphtml5.com/<owner>/<book>/",
       "bookId": "<owner>/<book>",
-      "title": "Book Title",
+      "title": "My title",
+      "originalTitle": "Book Title",
       "slug": "book-title",
       "totalPages": 261,
+      "folderId": 3,
       "firstSeenAt": 1734000000000,
       "lastReadAt": 1734100000000
     }
-  ]
+  ],
+  "folders": [{ "id": 3, "name": "Light novels", "parentId": null }]
 }
 ```
 
-Each entry also carries the signed-in user's `lastPage` (`null` if never
-opened; see _Reading progress_ below).
+`title` is the user's custom title when they renamed the book, else
+`originalTitle`. `folderId` is `null` at the library root. Each entry also
+carries the signed-in user's `lastPage` (`null` if never opened; see
+_Reading progress_ below).
 
 Rate limit: **120 req/min/IP**.
 
@@ -324,6 +335,26 @@ rescanning. Returns `200` + the entry, `404` if the id is unknown,
 `400` if the id is malformed.
 
 Rate limit: **120 req/min/IP**.
+
+### `PATCH /api/library/:id`
+
+Per-user changes: `{ "title": "My title" }` renames (`null` or blank
+restores the original), `{ "folderId": 3 }` moves (`null` = root). Both
+can be sent together. Returns the updated entry; `404` if the book or the
+folder is not the user's. Rate limit: **120 req/min/IP**.
+
+### Folders
+
+| Route | Body | Effect |
+| --- | --- | --- |
+| `GET /api/folders` | | `{ "folders": [...] }` |
+| `POST /api/folders` | `{ "name", "parentId" }` | Create (`parentId` `null` = root), `201` |
+| `PATCH /api/folders/:id` | `{ "name"?, "parentId"? }` | Rename and/or move |
+| `DELETE /api/folders/:id` | | Delete, `204`; its books and subfolders move up one level |
+
+Names are 1–100 characters and unique (case-insensitive) within a parent
+(`409` otherwise). Folders nest 8 levels deep at most and cannot be moved
+into themselves. Rate limit: **120 req/min/IP**.
 
 ### `DELETE /api/library/:id`
 
@@ -357,6 +388,26 @@ needed.
   (Literata, adjustable size). Pages without text (illustrations) are shown
   as images inline. The page being read is tracked while scrolling, so
   progress stays in sync with the image mode.
+
+## Duplicates
+
+The same volume is often uploaded at several FlipHTML5 addresses. Each
+book gets a **fingerprint**: the SHA-256 of its page text, cleaned like the
+text mode (watermarks and page numbers dropped), lower-cased and reduced
+to letters and digits (`src/lib/dedupe.ts`). Books with under 2000 such
+characters (image-only) get none.
+
+- `POST /api/pages` fetches the text **before** the images. If another
+  book has the same fingerprint, the newer of the two is merged into the
+  older: every user keeps the book (with their folder and custom title),
+  the most recent reading position wins, then the newer row and its disk
+  cache are deleted. When the book being opened is the newer one, the
+  answer is `{ "duplicateOf": { id, slug, title, lastPage } }` and the
+  reader opens the older copy with a notice.
+- Books scanned before this existed are fingerprinted from the stored text
+  on `GET /api/library` (50 per call).
+- Only detected when the book is opened (full scan), not when the link is
+  pasted: `/api/resolve` only reads the title.
 
 ## Reading progress
 
