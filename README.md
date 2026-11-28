@@ -125,7 +125,8 @@ progress; a book scanned by several users is stored and cached once.
 ## Docker
 
 The project ships with a multi-stage `Dockerfile` based on
-`tomyj/my-env:node` (Debian trixie + Node 24) that leverages Next.js
+`node:24-trixie-slim` (Debian trixie + Node 24; override with
+`--build-arg NODE_IMAGE=...`) that leverages Next.js
 **standalone** output to produce a minimal runtime image.
 
 ### Build & run with Docker

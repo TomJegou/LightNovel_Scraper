@@ -1,15 +1,19 @@
 # syntax=docker/dockerfile:1.7
 
+# Base image: official Node 24 on Debian trixie by default. Override with
+# --build-arg NODE_IMAGE=... (e.g. a local tomyj/my-env:node).
+ARG NODE_IMAGE=node:24-trixie-slim
+
 # ---------- deps ----------
 # Install all deps (incl. dev) so Next can build.
-FROM tomyj/my-env:node AS deps
+FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
 # ---------- build ----------
 # Build the Next.js app in "standalone" mode.
-FROM tomyj/my-env:node AS build
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production
@@ -20,7 +24,7 @@ RUN npm run build
 # ---------- runtime ----------
 # Minimal runtime image: only the standalone server, static assets,
 # public/ and the WASM decoder (loaded at runtime via fs.readFileSync).
-FROM tomyj/my-env:node AS runtime
+FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production \
