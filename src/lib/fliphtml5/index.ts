@@ -185,11 +185,14 @@ function resolveAsset(
   baseUrl: string,
   fallbackDir: string | null,
 ): string {
-  const clean = rel.replace(/^\.\//, "");
+  // Some books double-escape their paths (".\/files\/thumb\/<hash>.webp").
+  // The URL parser reads each "\" as "/", giving "files//thumb//…", which
+  // the CDN answers with 404: drop the escaping backslashes first.
+  const clean = rel.replace(/\\\//g, "/").replace(/^\.\//, "");
   const hasPath = clean.includes("/");
   const relative = hasPath
     ? clean
-    : `${(fallbackDir ?? "").replace(/^\.\//, "").replace(/\/?$/, "/")}${clean}`;
+    : `${(fallbackDir ?? "").replace(/\\\//g, "/").replace(/^\.\//, "").replace(/\/?$/, "/")}${clean}`;
   const resolved = new URL(relative, baseUrl).toString();
   if (!isAllowedUpstream(resolved)) {
     throw new Error("Decrypted payload referenced a disallowed host");
