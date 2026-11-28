@@ -44,8 +44,9 @@ function hashPassword(password) {
 }
 
 function validateUsername(name) {
-  if (!name || !/^[a-zA-Z0-9_.-]{3,32}$/.test(name)) {
-    fail("Username must be 3-32 chars: letters, digits, '_', '.', '-'.");
+  // Max 64 to match the login route. '@' allows email-style names.
+  if (!name || !/^[a-zA-Z0-9_.@-]{3,64}$/.test(name)) {
+    fail("Username must be 3-64 chars: letters, digits, '_', '.', '-', '@'.");
   }
   return name.toLowerCase();
 }
