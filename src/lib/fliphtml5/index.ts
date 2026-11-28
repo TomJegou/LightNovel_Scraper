@@ -5,6 +5,7 @@ import {
   LIMITS,
 } from "@/lib/security";
 import { deString } from "./decoder";
+import { parseSearchText } from "./text";
 
 export type FlipPage = {
   index: number;
@@ -28,6 +29,8 @@ export type FlipBook = {
   slug: string;
   totalPageCount: number;
   pages: FlipPage[];
+  /** Absolute URL of the search-text index (page text), if declared. */
+  searchTextUrl?: string;
 };
 
 /**
@@ -97,6 +100,7 @@ type BookConfig = {
   largePath?: string | string[];
   normalPath?: string | string[];
   thumbPath?: string | string[];
+  searchTextJS?: string;
   [key: string]: unknown;
 };
 
@@ -317,5 +321,39 @@ export async function fetchBookPages(inputUrl: string): Promise<FlipBook> {
 
   const slug = slugify(title, bookId);
 
-  return { baseUrl, bookId, title, slug, totalPageCount, pages };
+  const searchTextUrl = searchTextUrlFor(baseUrl, bookConfig.searchTextJS) ?? undefined;
+
+  return { baseUrl, bookId, title, slug, totalPageCount, pages, searchTextUrl };
+}
+
+const DEFAULT_SEARCH_TEXT_JS = "files/search/search_config.js";
+
+export function searchTextUrlFor(baseUrl: string, rel?: unknown): string | null {
+  const path = typeof rel === "string" && rel.length > 0 ? rel : DEFAULT_SEARCH_TEXT_JS;
+  try {
+    const url = new URL(path.replace(/^\.\//, ""), baseUrl).toString();
+    return isAllowedUpstream(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Raw page text from the book's search index, one entry per page.
+ * Returns null when the book has no (usable) search index.
+ */
+export async function fetchSearchText(url: string): Promise<string[] | null> {
+  if (!isAllowedUpstream(url)) return null;
+  const { response, body } = await boundedFetch(url, {
+    headers: {
+      "user-agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+    },
+    cache: "no-store",
+    maxBytes: LIMITS.searchTextMaxBytes,
+  });
+  if (!response.ok) return null;
+  const pages = parseSearchText(new TextDecoder("utf-8").decode(body));
+  if (!pages || pages.length === 0 || pages.length > LIMITS.maxPages) return null;
+  return pages.some((p) => p.trim().length > 0) ? pages : null;
 }

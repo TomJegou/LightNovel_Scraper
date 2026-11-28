@@ -1,4 +1,23 @@
 services:
+  db:
+    image: postgres:17-alpine
+    container_name: lightnovel-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lightnovel
+      POSTGRES_USER: lightnovel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - lightnovel-pg:/var/lib/postgresql/data
+    # Local access only (dev server / admin tools).
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lightnovel -d lightnovel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   web:
     build:
       context: .
@@ -11,8 +30,11 @@ services:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
-      LIBRARY_DB_PATH: /data/library.db
+      DATABASE_URL: postgres://lightnovel:${POSTGRES_PASSWORD}@db:5432/lightnovel
       BOOK_CACHE_DIR: /data/book-cache
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "46460:3000"
     read_only: true
@@ -33,3 +55,4 @@ services:
 
 volumes:
   lightnovel-data: {}
+  lightnovel-pg: {}

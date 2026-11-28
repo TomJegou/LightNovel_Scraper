@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { NextRequest } from "next/server";
+import { requireUser } from "@/lib/auth";
 import { fetchBookPages } from "@/lib/fliphtml5";
 import {
   boundedFetch,
@@ -55,6 +56,8 @@ async function runWithConcurrency<T>(
 export async function POST(req: NextRequest) {
   const rl = rateLimit(req, "download", 4, 60_000);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
 
   let body: { url?: string };
   try {

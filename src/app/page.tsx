@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import {
-  clearProgress,
-  listProgress,
-  type ProgressEntry,
-} from "@/lib/progress";
+import { AppHeader } from "@/components/AppHeader";
+import { BookCover } from "@/components/BookCover";
+import { PlusIcon, SearchIcon, TrashIcon } from "@/components/icons";
+import { button, cn, input } from "@/components/ui";
 
 type LibraryEntry = {
   id: number;
@@ -17,96 +16,173 @@ type LibraryEntry = {
   title: string | null;
   slug: string;
   totalPages: number;
+  hasCover: boolean;
   firstSeenAt: number;
   lastReadAt: number;
+  lastPage: number | null;
 };
 
-type ResolveResponse = {
-  id: number;
-  slug: string;
-};
+type ResolveResponse = { id: number; slug: string; lastPage: number | null };
 
 function formatRelative(ms: number): string {
   const diff = Date.now() - ms;
-  if (diff < 60_000) return "just now";
   const mins = Math.round(diff / 60_000);
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
   const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return `${hours} h ago`;
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return `${days} d ago`;
   const months = Math.round(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  const years = Math.round(months / 12);
-  return `${years}y ago`;
+  if (months < 12) return `${months} mo ago`;
+  return `${Math.round(months / 12)} y ago`;
 }
 
 function errorMessageFromCode(code: string | null): string | null {
-  switch (code) {
-    case "not-found":
-      return "That book is no longer in your library.";
-    case "invalid-id":
-      return "Invalid book reference.";
-    default:
-      return null;
-  }
+  if (code === "not-found") return "That book is no longer in your library.";
+  if (code === "invalid-id") return "Invalid book reference.";
+  return null;
+}
+
+const titleOf = (e: LibraryEntry) => e.title ?? e.bookId;
+const readHref = (e: LibraryEntry) =>
+  `/read/${e.id}/${encodeURIComponent(e.slug)}?p=${e.lastPage ?? 1}`;
+const percent = (e: LibraryEntry) =>
+  e.lastPage && e.totalPages > 0
+    ? Math.min(100, Math.round((e.lastPage / e.totalPages) * 100))
+    : 0;
+
+function ProgressBar({ value, className }: { value: number; className?: string }) {
+  return (
+    <div className={cn("h-1 w-full overflow-hidden rounded-full bg-border", className)}>
+      <div className="h-full rounded-full bg-accent" style={{ width: `${value}%` }} />
+    </div>
+  );
+}
+
+function ContinueCard({ entry }: { entry: LibraryEntry }) {
+  const pct = percent(entry);
+  return (
+    <Link
+      href={readHref(entry)}
+      className="group flex gap-4 rounded-2xl border border-border bg-surface p-3 shadow-card transition-colors hover:border-border-strong sm:p-4"
+    >
+      <BookCover
+        id={entry.id}
+        title={titleOf(entry)}
+        hasCover={entry.hasCover}
+        className="w-20 shrink-0 rounded-lg sm:w-24"
+      />
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
+        <p className="text-xs font-medium uppercase tracking-wide text-accent">
+          Continue reading
+        </p>
+        <h2 className="line-clamp-2 text-base font-semibold leading-snug sm:text-lg">
+          {titleOf(entry)}
+        </h2>
+        <ProgressBar value={pct} className="max-w-xs" />
+        <p className="text-xs text-muted">
+          Page {entry.lastPage} of {entry.totalPages || "?"} · {pct}% ·{" "}
+          {formatRelative(entry.lastReadAt)}
+        </p>
+      </div>
+    </Link>
+  );
+}
+
+function BookCard({
+  entry,
+  onRemove,
+}: {
+  entry: LibraryEntry;
+  onRemove: (e: LibraryEntry) => void;
+}) {
+  const pct = percent(entry);
+  return (
+    <div className="group relative">
+      <Link href={readHref(entry)} className="block rounded-xl" aria-label={`Open ${titleOf(entry)}`}>
+        <div className="relative overflow-hidden rounded-xl border border-border shadow-card transition group-hover:-translate-y-0.5 group-hover:border-border-strong">
+          <BookCover id={entry.id} title={titleOf(entry)} hasCover={entry.hasCover} />
+          {pct > 0 && (
+            <div className="absolute inset-x-0 bottom-0 h-1 bg-black/30">
+              <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+        </div>
+        <h3 className="mt-2 line-clamp-2 text-sm font-medium leading-snug">
+          {titleOf(entry)}
+        </h3>
+        <p className="mt-0.5 text-xs text-subtle">
+          {entry.lastPage
+            ? `p. ${entry.lastPage} / ${entry.totalPages || "?"}`
+            : entry.totalPages
+              ? `${entry.totalPages} pages · not started`
+              : "Not started"}
+        </p>
+      </Link>
+      <button
+        type="button"
+        onClick={() => onRemove(entry)}
+        className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-lg bg-overlay text-white backdrop-blur transition-opacity hover:bg-danger focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+        aria-label={`Remove ${titleOf(entry)} from library`}
+        title="Remove from library"
+      >
+        <TrashIcon size={15} />
+      </button>
+    </div>
+  );
+}
+
+function SkeletonGrid() {
+  return (
+    <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      {Array.from({ length: 5 }, (_, i) => (
+        <div key={i} className="animate-pulse">
+          <div className="aspect-2/3 rounded-xl bg-surface-2" />
+          <div className="mt-2 h-3.5 w-4/5 rounded bg-surface-2" />
+          <div className="mt-1.5 h-3 w-1/2 rounded bg-surface-2" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function Home() {
   const router = useRouter();
 
-  const [url, setUrl] = useState<string>("");
+  const [url, setUrl] = useState("");
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [library, setLibrary] = useState<LibraryEntry[]>([]);
-  const [libraryLoaded, setLibraryLoaded] = useState(false);
-  // Per-client reading progress pulled from localStorage. Keyed on
-  // library id. The `progress` state drives re-renders for the cards;
-  // the ref mirrors it so click handlers always read the freshest value
-  // without having to depend on the state (which would re-bind the
-  // handler and ripple through any memoized children).
-  const [progress, setProgressState] = useState<Record<string, ProgressEntry>>(
-    {},
-  );
-  const progressRef = useRef<Record<string, ProgressEntry>>({});
+  const [library, setLibrary] = useState<LibraryEntry[] | null>(null);
+  const [filter, setFilter] = useState("");
 
-  // Read `?error=<code>` once on mount from window.location to surface
-  // messages set by the reader on redirect (unknown id, slug mismatch…).
-  // Done via window rather than useSearchParams to avoid forcing the
-  // whole tree into a Suspense boundary just for a static banner.
+  // `?error=<code>` set by the reader on redirect.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const code = new URL(window.location.href).searchParams.get("error");
-    const msg = errorMessageFromCode(code);
+    const msg = errorMessageFromCode(
+      new URL(window.location.href).searchParams.get("error"),
+    );
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-off read of the URL on mount
     if (msg) setError(msg);
   }, []);
 
   const refreshLibrary = useCallback(async () => {
     try {
       const res = await fetch("/api/library", { cache: "no-store" });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { entries: LibraryEntry[] };
       setLibrary(data.entries);
     } catch {
-      // Non-fatal: library is a "nice to have" overlay on the home page.
-    } finally {
-      setLibraryLoaded(true);
+      setLibrary((prev) => prev ?? []);
     }
   }, []);
 
+  // Initial load + refresh on focus (progress made on another device).
   useEffect(() => {
-    void refreshLibrary();
-  }, [refreshLibrary]);
-
-  // Load per-client reading progress once on mount and refresh on
-  // window focus / pageshow so returning from the reader updates the
-  // "Resume p. N" indicators without a hard refresh.
-  useEffect(() => {
-    const load = () => {
-      const all = listProgress();
-      progressRef.current = all;
-      setProgressState(all);
-    };
+    const load = () => void refreshLibrary();
     load();
     window.addEventListener("focus", load);
     window.addEventListener("pageshow", load);
@@ -114,58 +190,45 @@ export default function Home() {
       window.removeEventListener("focus", load);
       window.removeEventListener("pageshow", load);
     };
-  }, []);
+  }, [refreshLibrary]);
 
-  const handleScan = useCallback(async () => {
-    const effective = url.trim();
-    if (!effective) return;
-    setResolving(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/resolve", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: effective }),
-      });
-      const payload = (await res.json()) as ResolveResponse | { error: string };
-      if (!res.ok) {
-        throw new Error(
-          "error" in payload ? payload.error : `HTTP ${res.status}`,
-        );
-      }
-      const data = payload as ResolveResponse;
-      // Fall back to a fresh localStorage read if the effect hasn't
-      // populated the ref yet (e.g. user pressed Enter before paint).
-      const store = progressRef.current ?? listProgress();
-      const saved = store[String(data.id)]?.lastPage ?? 1;
-      const page = saved > 0 ? saved : 1;
-      router.push(`/read/${data.id}/${encodeURIComponent(data.slug)}?p=${page}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setResolving(false);
-    }
-    // Note: on success we leave `resolving` true until unmount so the button
-    // stays disabled while the route transition happens.
-  }, [url, router]);
-
-  const handleDeleteFromLibrary = useCallback(
-    async (id: number) => {
-      setLibrary((prev) => prev.filter((e) => e.id !== id));
-      // Also drop the local reading progress for this entry so the
-      // resume hint disappears even if the same id is re-used later.
-      clearProgress(id);
-      setProgressState((prev) => {
-        if (!(String(id) in prev)) return prev;
-        const next = { ...prev };
-        delete next[String(id)];
-        progressRef.current = next;
-        return next;
-      });
+  const handleAdd = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const effective = url.trim();
+      if (!effective) return;
+      setResolving(true);
+      setError(null);
       try {
-        const res = await fetch(`/api/library/${id}`, { method: "DELETE" });
-        if (!res.ok && res.status !== 404) {
-          void refreshLibrary();
+        const res = await fetch("/api/resolve", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: effective }),
+        });
+        const payload = (await res.json()) as ResolveResponse | { error: string };
+        if (!res.ok) {
+          throw new Error("error" in payload ? payload.error : `HTTP ${res.status}`);
         }
+        const data = payload as ResolveResponse;
+        router.push(
+          `/read/${data.id}/${encodeURIComponent(data.slug)}?p=${data.lastPage ?? 1}`,
+        );
+        // Keep the button disabled during the route transition.
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setResolving(false);
+      }
+    },
+    [url, router],
+  );
+
+  const handleRemove = useCallback(
+    async (entry: LibraryEntry) => {
+      if (!window.confirm(`Remove “${titleOf(entry)}” from your library?`)) return;
+      setLibrary((prev) => prev?.filter((e) => e.id !== entry.id) ?? prev);
+      try {
+        const res = await fetch(`/api/library/${entry.id}`, { method: "DELETE" });
+        if (!res.ok && res.status !== 404) void refreshLibrary();
       } catch {
         void refreshLibrary();
       }
@@ -173,156 +236,105 @@ export default function Home() {
     [refreshLibrary],
   );
 
-  return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans">
-      <header className="border-b border-zinc-800/80 bg-zinc-900/60 backdrop-blur sticky top-0 z-10">
-        <div className="mx-auto max-w-6xl px-6 py-4 flex items-center gap-4">
-          <div className="flex-1">
-            <h1 className="text-lg font-semibold tracking-tight">
-              FlipHTML5 Scraper
-            </h1>
-            <p className="text-xs text-zinc-400">
-              Rip a book from{" "}
-              <code className="text-zinc-300">online.fliphtml5.com</code> as
-              numbered <code className="text-zinc-300">.webp</code> images.
-            </p>
-          </div>
-        </div>
-      </header>
+  const continueEntry = useMemo(
+    () => library?.find((e) => e.lastPage && e.lastPage > 1) ?? null,
+    [library],
+  );
 
-      <main className="mx-auto max-w-6xl px-6 py-8 space-y-6">
-        <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
-          <label
-            htmlFor="book-url"
-            className="block text-sm font-medium text-zinc-300"
-          >
-            Book URL
+  const visible = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!library || !q) return library;
+    return library.filter((e) => titleOf(e).toLowerCase().includes(q));
+  }, [library, filter]);
+
+  return (
+    <div className="min-h-dvh">
+      <AppHeader />
+
+      <main className="mx-auto max-w-6xl space-y-8 px-4 py-6 sm:py-8">
+        <form onSubmit={handleAdd} className="space-y-2">
+          <label htmlFor="book-url" className="text-sm font-medium text-muted">
+            Add a book
           </label>
-          <div className="flex flex-col gap-3 sm:flex-row">
+          <div className="flex gap-2">
             <input
               id="book-url"
               type="url"
+              inputMode="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://online.fliphtml5.com/<owner>/<book>/"
-              className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              placeholder="https://online.fliphtml5.com/…"
+              className={input}
               spellCheck={false}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !resolving && url.trim()) {
-                  e.preventDefault();
-                  void handleScan();
-                }
-              }}
+              autoComplete="off"
             />
             <button
-              onClick={() => void handleScan()}
+              type="submit"
               disabled={resolving || !url.trim()}
-              className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className={button("primary", "md")}
             >
-              {resolving ? "Resolving…" : "Scan"}
+              <PlusIcon size={16} />
+              <span className="hidden sm:inline">{resolving ? "Adding…" : "Add"}</span>
             </button>
           </div>
-
           {error && (
-            <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+            <p
+              role="alert"
+              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger"
+            >
               {error}
+            </p>
+          )}
+        </form>
+
+        {continueEntry && !filter && <ContinueCard entry={continueEntry} />}
+
+        <section className="space-y-4">
+          <div className="flex items-center gap-3">
+            <h1 className="text-xl font-semibold tracking-tight">Library</h1>
+            {library && (
+              <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted">
+                {library.length}
+              </span>
+            )}
+            <div className="flex-1" />
+            {library && library.length > 4 && (
+              <div className="relative w-40 sm:w-56">
+                <SearchIcon
+                  size={15}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
+                />
+                <input
+                  type="search"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Search"
+                  aria-label="Search library"
+                  className={cn(input, "h-9 pl-8")}
+                />
+              </div>
+            )}
+          </div>
+
+          {library === null ? (
+            <SkeletonGrid />
+          ) : library.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border-strong px-6 py-14 text-center">
+              <p className="font-medium">Your library is empty</p>
+              <p className="mt-1 text-sm text-muted">
+                Paste a FlipHTML5 book link above to add your first book.
+              </p>
+            </div>
+          ) : visible && visible.length === 0 ? (
+            <p className="py-10 text-center text-sm text-muted">No book matches “{filter}”.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              {visible?.map((entry) => (
+                <BookCard key={entry.id} entry={entry} onRemove={handleRemove} />
+              ))}
             </div>
           )}
         </section>
-
-        {library.length > 0 && (
-          <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
-            <div className="flex items-baseline justify-between gap-3">
-              <h2 className="text-lg font-semibold text-zinc-100">Library</h2>
-              <span className="text-xs text-zinc-500">
-                {library.length} book{library.length === 1 ? "" : "s"}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {library.map((entry) => {
-                const displayTitle = entry.title ?? entry.bookId;
-                const total = Math.max(1, entry.totalPages);
-                const savedPage = progress[String(entry.id)]?.lastPage ?? 0;
-                const lastPage = savedPage > 0 ? savedPage : 1;
-                const progressPct = Math.min(
-                  100,
-                  Math.round((lastPage / total) * 100),
-                );
-                return (
-                  <div
-                    key={entry.id}
-                    className="group relative rounded-lg border border-zinc-800 bg-zinc-950 p-4 transition hover:border-sky-500/60"
-                  >
-                    <Link
-                      href={`/read/${entry.id}/${encodeURIComponent(entry.slug)}?p=${lastPage}`}
-                      className="block w-full text-left focus:outline-none"
-                      aria-label={
-                        savedPage > 0
-                          ? `Resume ${displayTitle} at page ${lastPage}`
-                          : `Open ${displayTitle}`
-                      }
-                    >
-                      <h3 className="line-clamp-2 text-sm font-semibold text-zinc-100 group-hover:text-sky-300">
-                        {displayTitle}
-                      </h3>
-                      {entry.title && (
-                        <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
-                          {entry.bookId}
-                        </p>
-                      )}
-                      <p className="mt-2 text-xs text-zinc-400">
-                        {savedPage > 0 ? "Resume" : "Start"} p.{" "}
-                        <span className="text-zinc-200">{lastPage}</span>{" "}
-                        / {entry.totalPages || "?"}
-                      </p>
-                      <div className="mt-2 h-1 w-full overflow-hidden rounded bg-zinc-800">
-                        <div
-                          className="h-full bg-sky-500"
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
-                      <p className="mt-2 text-[11px] text-zinc-500">
-                        Last opened {formatRelative(entry.lastReadAt)}
-                      </p>
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        void handleDeleteFromLibrary(entry.id);
-                      }}
-                      className="absolute right-2 top-2 rounded-md p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-red-300 focus:opacity-100 group-hover:opacity-100"
-                      aria-label={`Remove ${displayTitle} from library`}
-                      title="Remove from library"
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="18" y1="6" x2="6" y2="18" />
-                        <line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {libraryLoaded && library.length === 0 && (
-          <section className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/20 p-8 text-center text-sm text-zinc-500">
-            Paste a FlipHTML5 book URL above and click{" "}
-            <span className="text-zinc-300">Scan</span> to load your first book.
-          </section>
-        )}
       </main>
     </div>
   );

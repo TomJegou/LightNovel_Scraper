@@ -11,7 +11,17 @@ import {
   useState,
 } from "react";
 
-import { setProgress } from "@/lib/progress";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  GridIcon,
+  ImageIcon,
+  TextIcon,
+} from "@/components/icons";
+import { TextReader } from "@/components/TextReader";
+import { ThemeToggle } from "@/components/ThemeToggle";
+import { button, cn } from "@/components/ui";
 
 type FlipPage = {
   index: number;
@@ -47,12 +57,14 @@ type LibraryEntry = {
   totalPages: number;
   firstSeenAt: number;
   lastReadAt: number;
+  lastPage: number | null;
 };
 
 const APP_NAME = "FlipHTML5 Scraper";
 /** Must match `title.template` in `src/app/layout.tsx` (segment is inserted for `%s`). */
 const TITLE_SUFFIX = ` — ${APP_NAME}`;
 const PROGRESS_DEBOUNCE_MS = 1500;
+const MODE_KEY = "ln.readerMode";
 
 type ImageKind = "large" | "thumb" | "overlay";
 
@@ -97,6 +109,26 @@ export default function ReaderPage() {
     "bootstrapping",
   );
   const [error, setError] = useState<string | null>(null);
+  // "text" = reflowable text from FlipHTML5's search index; "image" = page scans.
+  const [mode, setMode] = useState<"image" | "text">("image");
+
+  useEffect(() => {
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore preference once
+      if (localStorage.getItem(MODE_KEY) === "text") setMode("text");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const switchMode = useCallback((next: "image" | "text") => {
+    setMode(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const lastSentPageRef = useRef<number | null>(null);
   const hasAppliedInitialPageRef = useRef(false);
@@ -126,6 +158,10 @@ export default function ReaderPage() {
 
         const libRes = await fetch(`/api/library/${id}`, { cache: "no-store" });
         if (cancelled) return;
+        if (libRes.status === 401) {
+          window.location.replace("/login");
+          return;
+        }
         if (libRes.status === 404) {
           router.replace("/?error=not-found");
           return;
@@ -148,6 +184,17 @@ export default function ReaderPage() {
             `/read/${libEntry.id}/${encodeURIComponent(libEntry.slug)}${qs}`,
           );
           return;
+        }
+
+        // No ?p= in the link: resume at the saved page (from any device).
+        if (
+          libEntry.lastPage &&
+          libEntry.lastPage > 1 &&
+          !new URL(window.location.href).searchParams.has("p")
+        ) {
+          router.replace(
+            `/read/${libEntry.id}/${encodeURIComponent(libEntry.slug)}?p=${libEntry.lastPage}`,
+          );
         }
 
         setStatus("scanning");
@@ -218,6 +265,7 @@ export default function ReaderPage() {
   // the thumbnail grid on mobile, and overflow:hidden on body breaks that).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (mode === "text" && e.key !== "Escape") return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         goPrev();
@@ -233,7 +281,7 @@ export default function ReaderPage() {
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, [goPrev, goNext, router]);
+  }, [goPrev, goNext, router, mode]);
 
   // Sync ?p=N to the URL whenever currentIndex changes (replace, not push,
   // so page flips don't pile up history entries). We read the current
@@ -256,9 +304,7 @@ export default function ReaderPage() {
     );
   }, [book, entry, currentIndex, router]);
 
-  // Debounced progress save to localStorage (per-client, never leaves the
-  // browser). Keyed on the library id so deep links resolve to the right
-  // entry even if the slug changed.
+  // Debounced progress save to the server (per user, synced across devices).
   useEffect(() => {
     if (!book || !book.libraryId || !currentPage) return;
     const libId = book.libraryId;
@@ -268,7 +314,12 @@ export default function ReaderPage() {
 
     const handle = window.setTimeout(() => {
       lastSentPageRef.current = page;
-      setProgress(libId, page);
+      void fetch(`/api/progress/${libId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ page }),
+        keepalive: true,
+      }).catch(() => {});
     }, PROGRESS_DEBOUNCE_MS);
 
     return () => window.clearTimeout(handle);
@@ -336,146 +387,120 @@ export default function ReaderPage() {
     return null;
   }
 
+  const pct = book && totalPages > 0 ? ((currentIndex + 1) / totalPages) * 100 : 0;
+  const loading = status === "bootstrapping" || status === "scanning" || !currentPage;
+
   return (
-    <div className="flex min-h-dvh flex-col overflow-x-hidden bg-black text-zinc-100 font-sans">
-      {/* Sticky header + page nav (all breakpoints) */}
-      <div className="sticky top-0 z-40 border-b border-white/10 bg-black/80 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3">
-          <Link
-            href="/"
-            className="rounded-md px-2 py-1 text-xs text-zinc-300 hover:bg-white/10"
-          >
-            ← Library
+    <div className="flex min-h-dvh flex-col overflow-x-clip">
+      <header className="sticky top-0 z-40 border-b border-border bg-bg/90 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-1 px-2 sm:gap-2 sm:px-4">
+          <Link href="/" className={button("ghost", "icon")} aria-label="Back to library" title="Library (Esc)">
+            <ChevronLeftIcon />
           </Link>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-sm font-semibold text-zinc-100">
-              {displayTitle}
-            </h1>
-            {entry?.title && entry.bookId && (
-              <p className="truncate font-mono text-[10px] text-zinc-500">
-                {entry.bookId}
-              </p>
-            )}
+            <h1 className="truncate text-sm font-semibold">{displayTitle}</h1>
+            <p className="font-mono text-[11px] text-subtle">
+              {currentPage
+                ? `${Number(currentPage.pageNumber)} / ${totalPages}`
+                : totalPages
+                  ? `— / ${totalPages}`
+                  : "—"}
+            </p>
           </div>
-          <span className="font-mono text-xs text-zinc-400">
-            {currentPage
-              ? `${currentPage.pageNumber} / ${totalPages}`
-              : totalPages
-                ? `— / ${totalPages}`
-                : "—"}
-          </span>
+          {book && (
+            <button
+              type="button"
+              onClick={() => switchMode(mode === "text" ? "image" : "text")}
+              className={button("ghost", "icon")}
+              aria-label={mode === "text" ? "Show page images" : "Show text"}
+              title={mode === "text" ? "Page images" : "Text"}
+            >
+              {mode === "text" ? <ImageIcon /> : <TextIcon />}
+            </button>
+          )}
+          {book && mode === "image" && (
+            <a href="#pages" className={button("ghost", "icon")} aria-label="All pages" title="All pages">
+              <GridIcon />
+            </a>
+          )}
           {book && (
             <button
               type="button"
               onClick={handleDownload}
               disabled={status === "downloading"}
-              className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className={button("ghost", "icon")}
+              aria-label="Download ZIP"
+              title={status === "downloading" ? "Packaging…" : "Download ZIP"}
             >
-              {status === "downloading" ? "Packaging…" : "Download ZIP"}
+              {status === "downloading" ? (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+              ) : (
+                <DownloadIcon />
+              )}
             </button>
           )}
+          <ThemeToggle />
         </div>
-        {error && (
-          <div className="border-t border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-300">
+        <div className="h-0.5 w-full bg-border">
+          <div className="h-full bg-accent transition-[width] duration-200" style={{ width: `${pct}%` }} />
+        </div>
+        {error && book && (
+          <div role="alert" className="border-t border-danger/30 bg-danger-soft px-4 py-2 text-xs text-danger">
             {error}
           </div>
         )}
+      </header>
 
-        {book && currentPage && (
-          <nav
-            className="mx-auto flex w-full max-w-6xl gap-3 border-t border-white/10 bg-zinc-950/80 px-3 py-2.5 backdrop-blur-sm sm:py-3"
-            aria-label="Page navigation"
-          >
-            <button
-              type="button"
-              onClick={goPrev}
-              disabled={!hasPrev}
-              className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/90 py-2.5 text-sm font-semibold text-zinc-100 transition hover:bg-zinc-800/90 active:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-12 sm:py-3"
-              aria-label="Previous page"
-            >
-              <svg
-                className="shrink-0"
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden
-              >
-                <polyline points="15 18 9 12 15 6" />
-              </svg>
-              <span>Previous</span>
-            </button>
-            <button
-              type="button"
-              onClick={goNext}
-              disabled={!hasNext}
-              className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/90 py-2.5 text-sm font-semibold text-zinc-100 transition hover:bg-zinc-800/90 active:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-12 sm:py-3"
-              aria-label="Next page"
-            >
-              <span>Next</span>
-              <svg
-                className="shrink-0"
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden
-              >
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </button>
-          </nav>
-        )}
-      </div>
-
-      {/* Main page image */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden">
-        <div className="relative flex min-h-[50dvh] flex-1 items-center justify-center px-2 py-3 md:min-h-0 md:px-4 md:py-4">
-          {status === "bootstrapping" || status === "scanning" || !currentPage ? (
-            <div className="flex flex-col items-center gap-3 text-sm text-zinc-400">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-600 border-t-sky-400" />
-              <span>
-                {status === "bootstrapping"
-                  ? "Loading book…"
-                  : status === "scanning"
-                    ? "Fetching pages…"
-                    : "Preparing viewer…"}
-              </span>
-            </div>
-          ) : (
+      {/* Page: tap the left/right third to turn pages */}
+      {mode === "text" && book && !error ? (
+        <main className="flex-1">
+          <TextReader
+            bookId={book.libraryId ?? id}
+            pageCount={book.pages.length}
+            currentIndex={currentIndex}
+            onPageChange={setCurrentIndex}
+            imageFor={(i) => imageSrc(book, book.pages[i].pageNumber, book.pages[i].largeUrl, "large")}
+            onShowImages={() => switchMode("image")}
+          />
+        </main>
+      ) : (
+      <main className="relative flex min-h-[60dvh] flex-1 items-center justify-center px-2 py-3 md:px-4">
+        {error && !book ? (
+          <div className="flex max-w-sm flex-col items-center gap-4 text-center">
+            <p className="font-medium">This book could not be loaded.</p>
+            <p className="text-sm text-muted">{error}</p>
+            <Link href="/" className={button("secondary", "md")}>
+              Back to library
+            </Link>
+          </div>
+        ) : loading || !book ? (
+          <div className="flex flex-col items-center gap-3 text-center text-sm text-muted">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+            <span>
+              {status === "bootstrapping"
+                ? "Loading book…"
+                : status === "scanning"
+                  ? "Fetching pages… the first opening can take a while"
+                  : "Preparing viewer…"}
+            </span>
+          </div>
+        ) : (
+          <>
             <div
               key={currentPage.index}
-              className="relative inline-block max-h-[min(78dvh,calc(100dvh-12rem))] max-w-full md:max-h-[calc(100dvh-10rem)]"
+              className="relative inline-block max-h-[calc(100dvh-8.5rem)] max-w-full overflow-hidden rounded-md shadow-card"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={imageSrc(
-                  book,
-                  currentPage.pageNumber,
-                  currentPage.largeUrl,
-                  "large",
-                )}
+                src={imageSrc(book, currentPage.pageNumber, currentPage.largeUrl, "large")}
                 alt={`Page ${currentPage.pageNumber}`}
-                className="block max-h-[min(78dvh,calc(100dvh-12rem))] w-auto max-w-full select-none object-contain md:max-h-[calc(100dvh-10rem)]"
+                className="block max-h-[calc(100dvh-8.5rem)] w-auto max-w-full select-none bg-white object-contain"
                 draggable={false}
               />
               {currentPage.overlayUrl && (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
-                  src={imageSrc(
-                    book,
-                    currentPage.pageNumber,
-                    currentPage.overlayUrl,
-                    "overlay",
-                  )}
+                  src={imageSrc(book, currentPage.pageNumber, currentPage.overlayUrl, "overlay")}
                   alt=""
                   aria-hidden
                   className="pointer-events-none absolute inset-0 h-full w-full select-none"
@@ -483,56 +508,103 @@ export default function ReaderPage() {
                 />
               )}
             </div>
-          )}
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={goPrev}
+              disabled={!hasPrev}
+              aria-label="Previous page"
+              className="group absolute inset-y-0 left-0 flex w-1/3 items-center justify-start pl-2 disabled:pointer-events-none md:pl-4"
+            >
+              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-surface/90 text-fg opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
+                <ChevronLeftIcon size={22} />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={!hasNext}
+              aria-label="Next page"
+              className="group absolute inset-y-0 right-0 flex w-1/3 items-center justify-end pr-2 disabled:pointer-events-none md:pr-4"
+            >
+              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-surface/90 text-fg opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
+                <ChevronRightIcon size={22} />
+              </span>
+            </button>
+          </>
+        )}
+      </main>
+      )}
+
+      {/* Bottom bar: prev / slider / next */}
+      {book && currentPage && (
+        <nav
+          aria-label="Page navigation"
+          className="sticky bottom-0 z-30 border-t border-border bg-bg/90 pb-[env(safe-area-inset-bottom)] backdrop-blur"
+        >
+          <div className="mx-auto flex h-14 max-w-3xl items-center gap-3 px-3">
+            <button type="button" onClick={goPrev} disabled={!hasPrev} className={button("secondary", "icon")} aria-label="Previous page">
+              <ChevronLeftIcon />
+            </button>
+            <input
+              type="range"
+              min={1}
+              max={book.pages.length}
+              value={currentIndex + 1}
+              onChange={(e) => setCurrentIndex(Number(e.target.value) - 1)}
+              aria-label="Go to page"
+              className="h-1.5 flex-1 cursor-pointer accent-accent"
+            />
+            <button type="button" onClick={goNext} disabled={!hasNext} className={button("secondary", "icon")} aria-label="Next page">
+              <ChevronRightIcon />
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Thumbnail grid */}
-      {book && (
-        <div className="border-t border-white/10 bg-zinc-950">
+      {book && mode === "image" && (
+        <section id="pages" className="scroll-mt-16 border-t border-border bg-surface">
           <div className="mx-auto max-w-6xl px-4 py-6">
-            <div className="mb-3 flex items-baseline justify-between">
-              <h2 className="text-sm font-medium text-zinc-300">All pages</h2>
-              <button
-                type="button"
-                onClick={closeReader}
-                className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-white/10"
-              >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">All pages</h2>
+              <button type="button" onClick={closeReader} className={button("ghost", "sm")}>
                 Close (Esc)
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
               {book.pages.map((p) => {
                 const active = p.index === currentIndex;
                 return (
                   <button
                     key={p.index}
                     type="button"
-                    onClick={() => setCurrentIndex(p.index)}
-                    className={`group relative block aspect-2/3 overflow-hidden rounded-md border transition ${
-                      active
-                        ? "border-sky-500 ring-2 ring-sky-500/40"
-                        : "border-zinc-800 hover:border-zinc-600"
-                    }`}
+                    onClick={() => {
+                      setCurrentIndex(p.index);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={cn(
+                      "group relative block aspect-2/3 overflow-hidden rounded-lg border bg-surface-2 transition",
+                      active ? "border-accent ring-2 ring-accent/40" : "border-border hover:border-border-strong",
+                    )}
                     aria-label={`Go to page ${p.pageNumber}`}
                     aria-current={active ? "page" : undefined}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={imageSrc(book, p.pageNumber, p.thumbUrl, "thumb")}
-                      alt={`Page ${p.pageNumber}`}
+                      alt=""
                       loading="lazy"
-                      className="absolute inset-0 h-full w-full object-cover transition group-hover:opacity-80"
+                      className="absolute inset-0 h-full w-full object-cover transition group-hover:opacity-85"
                     />
-                    <span className="absolute left-1 bottom-1 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
-                      {p.pageNumber}
+                    <span className="absolute bottom-1 left-1 rounded bg-overlay px-1.5 py-0.5 font-mono text-[10px] text-white">
+                      {Number(p.pageNumber)}
                     </span>
                   </button>
                 );
               })}
             </div>
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

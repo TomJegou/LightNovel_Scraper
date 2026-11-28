@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { requireUser } from "@/lib/auth";
 import {
   boundedFetch,
   evictExpiredBuckets,
@@ -19,6 +20,8 @@ const USER_AGENT =
 export async function GET(req: NextRequest) {
   const rl = rateLimit(req, "image", 600, 60_000);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
   evictExpiredBuckets();
 
   const target = req.nextUrl.searchParams.get("u");

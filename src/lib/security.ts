@@ -43,6 +43,7 @@ export function pickSafeImageType(upstreamContentType: string | null): string {
  */
 export const LIMITS = {
   configMaxBytes: 2 * 1024 * 1024,
+  searchTextMaxBytes: 16 * 1024 * 1024,
   imageMaxBytes: 10 * 1024 * 1024,
   totalDownloadMaxBytes: 3 * 1024 * 1024 * 1024,
   maxPages: 2000,

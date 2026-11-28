@@ -38,14 +38,18 @@ RUN groupadd --system --gid 999 nodejs \
 COPY --from=build --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=build --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=build --chown=nextjs:nodejs /app/public ./public
+# Admin CLI (migrations + user management). Uses pg from the standalone
+# node_modules (traced because the app imports it).
+COPY --from=build --chown=nextjs:nodejs /app/bin ./bin
+COPY --from=build --chown=nextjs:nodejs /app/db ./db
 
-# Writable directories for the SQLite library DB and on-disk page cache
-# (large + thumb .webp per book). Both live under the same volume mount.
+# Writable directory for the on-disk page cache. Library, users and
+# reading progress live in Postgres (DATABASE_URL).
 RUN mkdir -p /data /data/book-cache && chown -R nextjs:nodejs /data
-ENV LIBRARY_DB_PATH=/data/library.db \
-    BOOK_CACHE_DIR=/data/book-cache
+ENV BOOK_CACHE_DIR=/data/book-cache
 
 USER nextjs
 EXPOSE 3000
 
-CMD ["node", "server.js"]
+# Apply the (idempotent) schema, then start the server.
+CMD ["sh", "-c", "node bin/admin.mjs migrate && exec node server.js"]

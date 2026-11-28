@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { requireUser } from "@/lib/auth";
 import { readCachedPage, type CacheKind } from "@/lib/book-cache";
 import { getBook } from "@/lib/library";
 import {
@@ -38,6 +39,8 @@ function sanitizeSvg(svg: string): string {
 export async function GET(req: NextRequest) {
   const rl = rateLimit(req, "library-cache", 600, 60_000);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
 
   const idRaw = req.nextUrl.searchParams.get("id");
   const page = req.nextUrl.searchParams.get("page");
@@ -58,7 +61,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const entry = getBook(libraryId);
+    const entry = await getBook(libraryId, user.id);
     if (!entry) {
       return new Response("Not found", { status: 404 });
     }

@@ -1,9 +1,6 @@
 import "server-only";
 
-import path from "node:path";
-import fs from "node:fs";
-
-import Database from "better-sqlite3";
+import { getPool, query } from "@/lib/db";
 
 export type LibraryEntry = {
   id: number;
@@ -12,22 +9,30 @@ export type LibraryEntry = {
   title: string | null;
   slug: string;
   totalPages: number;
+  /** Has a cover (first page thumbnail), served by /api/cover/:id. */
+  hasCover: boolean;
+  /** When the current user added it to their library. */
   firstSeenAt: number;
+  /** Last time the current user read it (falls back to when it was added). */
   lastReadAt: number;
+  /** Current user's saved page, or null if never opened. */
+  lastPage: number | null;
 };
 
-type LibraryRow = {
+type BookRow = {
   id: number;
   base_url: string;
   book_id: string;
   title: string | null;
   slug: string;
   total_pages: number;
-  first_seen_at: number;
-  last_read_at: number;
+  cover_url: string | null;
+  added_at: Date;
+  last_page: number | null;
+  progress_updated_at: Date | null;
 };
 
-function rowToEntry(row: LibraryRow): LibraryEntry {
+function rowToEntry(row: BookRow): LibraryEntry {
   return {
     id: row.id,
     baseUrl: row.base_url,
@@ -35,60 +40,22 @@ function rowToEntry(row: LibraryRow): LibraryEntry {
     title: row.title,
     slug: row.slug,
     totalPages: row.total_pages,
-    firstSeenAt: row.first_seen_at,
-    lastReadAt: row.last_read_at,
+    hasCover: row.cover_url !== null,
+    firstSeenAt: row.added_at.getTime(),
+    lastReadAt: (row.progress_updated_at ?? row.added_at).getTime(),
+    lastPage: row.last_page ?? null,
   };
 }
 
-function resolveDbPath(): string {
-  const fromEnv = process.env.LIBRARY_DB_PATH?.trim();
-  if (fromEnv && fromEnv.length > 0) return fromEnv;
-  return path.join(process.cwd(), "data", "library.db");
-}
-
-type Db = ReturnType<typeof Database>;
-
-let dbInstance: Db | null = null;
-
-function getDb(): Db {
-  if (dbInstance) return dbInstance;
-
-  const dbPath = resolveDbPath();
-  const dir = path.dirname(dbPath);
-  // Parent dir needs to exist before better-sqlite3 opens the file.
-  // In production this is the mounted volume, in dev it's ./data.
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-
-  // Note: `last_page` is kept in the schema for backwards compatibility
-  // with existing databases (reading progress used to live server-side).
-  // It is now a dead column — progress is stored per-client in
-  // localStorage. The column defaults to 1 and is never read/written by
-  // the application anymore.
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS books (
-      id            INTEGER PRIMARY KEY AUTOINCREMENT,
-      base_url      TEXT NOT NULL UNIQUE,
-      book_id       TEXT NOT NULL,
-      title         TEXT,
-      slug          TEXT NOT NULL,
-      total_pages   INTEGER NOT NULL,
-      last_page     INTEGER NOT NULL DEFAULT 1,
-      first_seen_at INTEGER NOT NULL,
-      last_read_at  INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_books_last_read_at
-      ON books(last_read_at DESC);
-  `);
-
-  dbInstance = db;
-  return db;
-}
+/** Books in the user's library ($1 = user id), with their progress. */
+const SELECT_USER_BOOKS = `
+  SELECT b.id, b.base_url, b.book_id, b.title, b.slug, b.total_pages, b.cover_url,
+         ub.added_at, p.last_page, p.updated_at AS progress_updated_at
+  FROM user_books ub
+  JOIN books b ON b.id = ub.book_id
+  LEFT JOIN reading_progress p ON p.book_id = b.id AND p.user_id = ub.user_id
+  WHERE ub.user_id = $1
+`;
 
 export type UpsertInput = {
   baseUrl: string;
@@ -96,102 +63,151 @@ export type UpsertInput = {
   title: string | null;
   slug: string;
   totalPages: number;
+  coverUrl: string | null;
 };
 
-export type UpsertMinimalInput = Omit<UpsertInput, "totalPages">;
+export type UpsertMinimalInput = Omit<UpsertInput, "totalPages" | "coverUrl">;
 
-/**
- * Lightweight upsert used when we only know the book's identity (title +
- * slug) and haven't scraped the pages yet. On insert, `total_pages` is
- * left at 0 (placeholder). On conflict we refresh title/slug/last_read_at
- * only; `total_pages` and `first_seen_at` are preserved.
- */
-export function upsertMinimal(input: UpsertMinimalInput): LibraryEntry {
-  const db = getDb();
-  const now = Date.now();
-
-  const stmt = db.prepare(`
-    INSERT INTO books (
-      base_url, book_id, title, slug, total_pages,
-      first_seen_at, last_read_at
-    )
-    VALUES (@base_url, @book_id, @title, @slug, 0, @now, @now)
-    ON CONFLICT(base_url) DO UPDATE SET
-      book_id      = excluded.book_id,
-      title        = excluded.title,
-      slug         = excluded.slug,
-      last_read_at = excluded.last_read_at
-    RETURNING *
-  `);
-
-  const row = stmt.get({
-    base_url: input.baseUrl,
-    book_id: input.bookId,
-    title: input.title,
-    slug: input.slug,
-    now,
-  }) as LibraryRow;
-
-  return rowToEntry(row);
+async function linkBook(userId: number, bookId: number): Promise<void> {
+  await query(
+    `INSERT INTO user_books (user_id, book_id) VALUES ($1, $2)
+     ON CONFLICT DO NOTHING`,
+    [userId, bookId],
+  );
 }
 
 /**
- * Insert-or-update a book entry keyed on base_url. Refreshes metadata +
- * last_read_at on conflict; `first_seen_at` is preserved.
+ * Upsert when only the identity is known (no scrape yet) and add the book
+ * to the user's library. `total_pages` stays 0 on insert, preserved on conflict.
  */
-export function upsertBook(input: UpsertInput): LibraryEntry {
-  const db = getDb();
-  const now = Date.now();
-
-  const stmt = db.prepare(`
-    INSERT INTO books (
-      base_url, book_id, title, slug, total_pages,
-      first_seen_at, last_read_at
-    )
-    VALUES (@base_url, @book_id, @title, @slug, @total_pages, @now, @now)
-    ON CONFLICT(base_url) DO UPDATE SET
-      book_id      = excluded.book_id,
-      title        = excluded.title,
-      slug         = excluded.slug,
-      total_pages  = excluded.total_pages,
-      last_read_at = excluded.last_read_at
-    RETURNING *
-  `);
-
-  const row = stmt.get({
-    base_url: input.baseUrl,
-    book_id: input.bookId,
-    title: input.title,
-    slug: input.slug,
-    total_pages: input.totalPages,
-    now,
-  }) as LibraryRow;
-
-  return rowToEntry(row);
+export async function upsertMinimal(
+  input: UpsertMinimalInput,
+  userId: number,
+): Promise<LibraryEntry> {
+  const [row] = await query<{ id: number }>(
+    `INSERT INTO books (base_url, book_id, title, slug)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (base_url) DO UPDATE SET
+       book_id = excluded.book_id,
+       title   = excluded.title,
+       slug    = excluded.slug
+     RETURNING id`,
+    [input.baseUrl, input.bookId, input.title, input.slug],
+  );
+  await linkBook(userId, row.id);
+  return (await getBook(row.id, userId))!;
 }
 
-export function listBooks(limit = 50): LibraryEntry[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT * FROM books
-       ORDER BY last_read_at DESC
-       LIMIT ?`,
-    )
-    .all(limit) as LibraryRow[];
+/** Upsert after a full scrape (refreshes page count) and link to the user. */
+export async function upsertBook(input: UpsertInput, userId: number): Promise<number> {
+  const [row] = await query<{ id: number }>(
+    `INSERT INTO books (base_url, book_id, title, slug, total_pages, cover_url)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (base_url) DO UPDATE SET
+       book_id         = excluded.book_id,
+       title           = excluded.title,
+       slug            = excluded.slug,
+       total_pages     = excluded.total_pages,
+       cover_url       = excluded.cover_url,
+       last_scanned_at = now()
+     RETURNING id`,
+    [
+      input.baseUrl,
+      input.bookId,
+      input.title,
+      input.slug,
+      input.totalPages,
+      input.coverUrl,
+    ],
+  );
+  await linkBook(userId, row.id);
+  return row.id;
+}
+
+export async function listBooks(userId: number, limit = 50): Promise<LibraryEntry[]> {
+  const rows = await query<BookRow>(
+    `${SELECT_USER_BOOKS}
+     ORDER BY COALESCE(p.updated_at, ub.added_at) DESC
+     LIMIT $2`,
+    [userId, limit],
+  );
   return rows.map(rowToEntry);
 }
 
-export function getBook(id: number): LibraryEntry | null {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT * FROM books WHERE id = ?`)
-    .get(id) as LibraryRow | undefined;
-  return row ? rowToEntry(row) : null;
+/** Null if the book is not in this user's library. */
+export async function getBook(id: number, userId: number): Promise<LibraryEntry | null> {
+  const rows = await query<BookRow>(`${SELECT_USER_BOOKS} AND b.id = $2`, [userId, id]);
+  return rows[0] ? rowToEntry(rows[0]) : null;
 }
 
-export function deleteBook(id: number): boolean {
-  const db = getDb();
-  const info = db.prepare(`DELETE FROM books WHERE id = ?`).run(id);
-  return info.changes > 0;
+/**
+ * Remove a book from the user's library (and their progress on it).
+ * If no other user still has it, the shared `books` row is deleted too and
+ * `orphaned` is true so the caller can drop the disk cache.
+ */
+export async function removeFromLibrary(
+  userId: number,
+  bookId: number,
+): Promise<{ removed: boolean; orphaned: boolean }> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const del = await client.query(
+      `DELETE FROM user_books WHERE user_id = $1 AND book_id = $2`,
+      [userId, bookId],
+    );
+    if (!del.rowCount) {
+      await client.query("ROLLBACK");
+      return { removed: false, orphaned: false };
+    }
+    await client.query(
+      `DELETE FROM reading_progress WHERE user_id = $1 AND book_id = $2`,
+      [userId, bookId],
+    );
+    const orphan = await client.query(
+      `DELETE FROM books
+       WHERE id = $1
+         AND NOT EXISTS (SELECT 1 FROM user_books WHERE book_id = $1)`,
+      [bookId],
+    );
+    await client.query("COMMIT");
+    return { removed: true, orphaned: (orphan.rowCount ?? 0) > 0 };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** Returns false if the book is not in the user's library. */
+export async function saveProgress(
+  userId: number,
+  bookId: number,
+  page: number,
+): Promise<boolean> {
+  const rows = await query<{ book_id: number }>(
+    `INSERT INTO reading_progress (user_id, book_id, last_page)
+     SELECT user_id, book_id, $3 FROM user_books
+     WHERE user_id = $1 AND book_id = $2
+     ON CONFLICT (user_id, book_id) DO UPDATE SET
+       last_page  = excluded.last_page,
+       updated_at = now()
+     RETURNING book_id`,
+    [userId, bookId, page],
+  );
+  return rows.length > 0;
+}
+
+/** Cover source for a book in the user's library (null if not theirs). */
+export async function getCover(
+  id: number,
+  userId: number,
+): Promise<{ coverUrl: string | null } | null> {
+  const rows = await query<{ cover_url: string | null }>(
+    `SELECT b.cover_url FROM user_books ub JOIN books b ON b.id = ub.book_id
+     WHERE ub.user_id = $1 AND b.id = $2`,
+    [userId, id],
+  );
+  return rows[0] ? { coverUrl: rows[0].cover_url } : null;
 }

@@ -20,11 +20,11 @@ renders them in a clean, keyboard-navigable viewer.
   native browser history (back button closes the reader).
 - One-click download of the whole book as a `<slug>.zip` with pages
   numbered `0001.webp`, `0002.webp`, ...
-- **Library & resume**: every scanned book is persisted server-side in a
-  small SQLite database; the home page shows a library grid. Reading
-  progress itself is kept **per-client in `localStorage`**, so each
-  browser tracks its own "last page read" without leaking it to other
-  viewers of the same server.
+- **Accounts**: username/password login (no self sign-up — accounts are
+  created with the admin CLI). Sessions are server-side in Postgres.
+- **Library & resume**: scanned books are stored in **PostgreSQL**; the
+  reading position is saved **per user on the server**, so you resume on
+  any device (phone, PC…).
 - **On-disk mirror**: after each successful full scrape, **large and thumb**
   `.webp` files are copied to `BOOK_CACHE_DIR` (same Docker volume as the
   DB by default). The reader serves them locally when complete, so you can
@@ -52,12 +52,12 @@ book's base URL and exposed through a typed API.
 
 ```
 Home scan   ──► /api/resolve  ──► fetch <title> HTML ─► upsert book ─► id + slug
-                localStorage  ──► lookup saved ?p= for this id
+                (response includes the user's lastPage)
                 /read/[id]/[slug]?p=N
 Reader mount ──► /api/library/:id ──► baseUrl + metadata
              ──► /api/pages        ──► fetch config.js ─► WASM decrypt ─► pages[]
                                └──► mirror large+thumb .webp ─► BOOK_CACHE_DIR
-             ──► localStorage      ──► debounced save of current page
+             ──► PUT /api/progress/:id ──► debounced save of current page
 Images       ──► /api/library-cache  (if mirror complete) or /api/image (proxy)
 ZIP          ──► /api/download     ──► parallel downloads ─► streamed ZIP
 ```
@@ -77,11 +77,14 @@ once the reader route mounts, which keeps the home page responsive.
 
 ```bash
 npm install
+cp .env.example .env          # set POSTGRES_PASSWORD / DATABASE_URL
+docker compose up -d db       # Postgres on 127.0.0.1:5433
+npm run admin -- migrate
+npm run admin -- user:create <username>   # prompts for the password
 npm run dev
 ```
 
-Then open [http://localhost:3000](http://localhost:3000), paste a book URL,
-click **Scan**, and browse or download.
+Then open [http://localhost:3000](http://localhost:3000) and sign in.
 
 ### Useful scripts
 
@@ -91,6 +94,33 @@ click **Scan**, and browse or download.
 | `npm run build`  | Production build (emits a `standalone` bundle)   |
 | `npm run start`  | Run the production build locally                 |
 | `npm run lint`   | Lint with ESLint                                  |
+| `npm run admin -- <cmd>` | Admin CLI (see _Accounts_)               |
+
+## Accounts
+
+There is no sign-up page and no account in environment variables. Users
+are managed with `bin/admin.mjs` (needs `DATABASE_URL`):
+
+| Command | Effect |
+| --- | --- |
+| `migrate` | Create/upgrade the schema (`db/schema.sql`, idempotent) |
+| `user:create <name>` | Create a user (password prompted, min 8 chars) |
+| `user:passwd <name>` | Change password and revoke all its sessions |
+| `user:delete <name>` | Delete a user (and its sessions/progress) |
+| `user:list` | List users |
+
+In Docker:
+
+```bash
+docker compose exec -it web node bin/admin.mjs user:create <username>
+```
+
+The container runs `migrate` automatically on start. Passwords are hashed
+with scrypt; the session cookie (`ln_session`, httpOnly, 90 days) holds
+a random token whose SHA-256 is stored in `sessions`. All API routes
+check the session; `src/proxy.ts` redirects anonymous visitors to
+`/login`. Each user has their own library (`user_books`) and reading
+progress; a book scanned by several users is stored and cached once.
 
 ## Docker
 
@@ -128,49 +158,27 @@ and an HTTP healthcheck. The container runs as the non-root `nextjs` user
 
 ### Data persistence
 
-The library/history is stored in a small SQLite database. In Docker the
-container writes it to `/data/library.db`, which is mounted from the named
-volume `lightnovel-data`. Everything else on the container runs on a
-read-only root filesystem, so only this volume is writable.
-
-After a successful full scrape (`POST /api/pages`), the server also mirrors
-**every large and thumb `.webp`** for that book onto disk under
-`BOOK_CACHE_DIR` (default in Docker: `/data/book-cache/<libraryId>/large/`
-and `.../thumb/`). A `.complete` marker is written only when both trees
-finished without errors. The reader then serves images from
-`GET /api/library-cache` instead of proxying FlipHTML5, so your library
-keeps working if the upstream CDN changes or goes away (as long as the
-files remain on your volume).
-
-- **Override the path** (dev or custom deployments):
-  `LIBRARY_DB_PATH=/absolute/path/to/library.db`. Outside of Docker the
-  default is `./data/library.db` relative to the working directory.
-- **Page cache directory**: `BOOK_CACHE_DIR=/absolute/path/to/cache`. In
-  Docker Compose this is set to `/data/book-cache` on the same volume as
-  the database. Dev default: `./data/book-cache`.
-- **Backup** the database from a running container:
+- **PostgreSQL** (`db` service, volume `lightnovel-pg`): users, sessions,
+  books, reading progress. Set `POSTGRES_PASSWORD` in `.env` before the
+  first `docker compose up`.
+- **Page cache** (`BOOK_CACHE_DIR`, volume `lightnovel-data` at
+  `/data/book-cache/<bookId>/{large,thumb,overlay}/`): after a full scrape,
+  every asset is mirrored to disk and a `.complete` marker is written.
+  The reader then serves images from `/api/library-cache`, so books stay
+  readable if FlipHTML5 changes or goes away.
+- **Backup**:
   ```bash
-  docker cp lightnovel-scraper:/data/library.db ./library.db
-  ```
-- **Restore** a backup (container must be stopped first):
-  ```bash
-  docker compose cp ./library.db web:/data/library.db
-  docker compose restart web
-  ```
-- **Reset** the entire library:
-  ```bash
-  docker compose down
-  docker volume rm lightnovel_lightnovel-data
-  docker compose up -d
+  docker compose exec db pg_dump -U lightnovel lightnovel > backup.sql
   ```
 
-There is no authentication; anyone who can reach the app can see and
-modify the library. Keep the container behind a reverse proxy with auth
-if you expose it publicly.
+Put the app behind HTTPS (reverse proxy) if you expose it outside your
+LAN: the session cookie is only marked `Secure` when the request arrives
+over HTTPS (`X-Forwarded-Proto` is honoured).
 
 ## API
 
-All API routes run on the Node.js runtime (`export const runtime = "nodejs"`).
+All API routes run on the Node.js runtime and require a valid session
+(`401` otherwise), except `POST /api/auth/login`.
 
 ### `POST /api/resolve`
 
@@ -198,8 +206,8 @@ Response:
 ```
 
 The home page uses `{ id, slug }` to redirect to `/read/[id]/[slug]?p=N`,
-where `N` is looked up in the client's `localStorage` (defaults to `1`
-if the book has never been opened in this browser). Existing library
+where `N` is the user's saved `lastPage` (defaults to `1`
+if the user never opened the book). Existing library
 entries are not clobbered: `total_pages` and `first_seen_at` are
 preserved on conflict.
 
@@ -237,7 +245,7 @@ Response:
 
 The call also upserts the book into the server-side library so it shows
 up on the home page. `libraryId` is returned so the reader can key its
-local `localStorage` reading-progress entry against a stable id.
+reading progress against a stable id.
 `pagesCached` is `true` when **all** large and thumb images for the book
 were written under `BOOK_CACHE_DIR` (otherwise `false` and the reader
 falls back to the live image proxy).
@@ -266,7 +274,7 @@ fetch). Query parameters:
 - `page` — same label as in the scrape payload (e.g. `0001`), max 6 digits.
 - `kind` — `large` (default) or `thumb`.
 
-The handler checks the book exists in SQLite and that `page` is in range
+The handler checks the book exists in the database and that `page` is in range
 when `totalPages` is known. Returns `404` if the file is missing (e.g.
 cache incomplete or cleared).
 
@@ -302,8 +310,8 @@ access. Capped at 50 entries.
 }
 ```
 
-Reading progress (`lastPage`) is not returned here — it lives in the
-client's `localStorage` (see _Reading progress_ below).
+Each entry also carries the signed-in user's `lastPage` (`null` if never
+opened; see _Reading progress_ below).
 
 Rate limit: **120 req/min/IP**.
 
@@ -318,27 +326,43 @@ Rate limit: **120 req/min/IP**.
 
 ### `DELETE /api/library/:id`
 
-Removes an entry from the library and **deletes its on-disk page cache**
-folder (if present). Returns `204` on success. Rate limit:
+Removes the book from **your** library (and your progress on it). When no
+other user has it, the book and its on-disk cache are deleted. Returns `204`. Rate limit:
 **60 req/min/IP**.
+
+### `GET /api/library/:id/text`
+
+Book text, one entry per page, split into paragraphs:
+
+```json
+{ "status": "ok", "pages": [{ "page": 1, "paragraphs": ["…"] }] }
+```
+
+`status` is `"none"` (and `pages` empty) when the book has no text layer.
+
+## Text mode
+
+FlipHTML5 ships a search index with the **text of every page**
+(`files/search/search_config.js`, path from `bookConfig.searchTextJS`):
+`var textForPages = ["…", …]`. It comes from the source PDF, so no OCR is
+needed.
+
+- Fetched once per book (on first scrape or first text request) and stored
+  raw in `book_pages_text`; `books.text_status` is `ok` / `none`.
+- Cleaned on read (`src/lib/fliphtml5/text.ts`): paragraph rebuilding for
+  both known layouts (space-separated / CRLF lines), watermark and page
+  number removal, paragraphs split across pages are merged.
+- The reader's **Text** toggle shows the book as one scrollable article
+  (Literata, adjustable size). Pages without text (illustrations) are shown
+  as images inline. The page being read is tracked while scrolling, so
+  progress stays in sync with the image mode.
 
 ## Reading progress
 
-The "last page read" is stored **per client in `localStorage`**, not on
-the server. This is intentional: multiple people using the same
-self-hosted instance would otherwise stomp on each other's progress,
-and there is no user account system to attach it to.
-
-- Key: `lightnovel-scraper.progress.v1`
-- Shape: `{ [libraryId]: { lastPage: number, updatedAt: number } }`
-- Capped at 500 entries (oldest dropped by `updatedAt`).
-- Written debounced (~1.5 s) from the reader; read by the home page to
-  render "Resume p. N" and to send the user directly to the right
-  `?p=N` on click.
-
-Removing a book from the library also clears its local progress entry.
-Clearing site data in the browser resets the cursor for every book (the
-books themselves stay in the server's SQLite library).
+Stored per user in the `reading_progress` table. The reader saves the
+current page (debounced ~1.5 s) with `PUT /api/progress/:id`
+(`{ "page": N }`); `GET /api/library` and `GET /api/library/:id`
+return `lastPage` for the signed-in user.
 
 ## Security
 
@@ -366,8 +390,11 @@ at `src/lib/security.ts` and is reused by every route:
 
 ```
 src/
+├── proxy.ts                           # Redirects anonymous users to /login
 ├── app/
 │   ├── api/
+│   │   ├── auth/{login,logout,me}/        # Session endpoints
+│   │   ├── progress/[id]/route.ts         # Save reading position
 │   │   ├── download/route.ts          # ZIP download
 │   │   ├── image/route.ts             # Image proxy
 │   │   ├── library-cache/route.ts     # Serve mirrored large/thumb from disk
@@ -383,8 +410,9 @@ src/
 │   └── globals.css
 └── lib/
     ├── book-cache.ts                  # Mirror large+thumb to disk; read helpers
-    ├── library.ts                     # SQLite persistence (better-sqlite3)
-    ├── progress.ts                    # Per-client reading progress (localStorage)
+    ├── auth.ts                        # Password check, sessions, requireUser()
+    ├── db.ts                          # Postgres pool (pg)
+    ├── library.ts                     # Books + per-user progress queries
     ├── security.ts                    # Allowlist, bounded fetch, rate limit
     └── fliphtml5/
         ├── decoder.ts                 # WASM loader (vm sandbox)

@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { requireUser } from "@/lib/auth";
 import { fetchBookTitle, normalizeBookUrl, slugify } from "@/lib/fliphtml5";
 import { upsertMinimal } from "@/lib/library";
 import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
@@ -15,6 +16,8 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const rl = rateLimit(req, "resolve", 30, 60_000);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
 
   let body: { url?: string };
   try {
@@ -33,7 +36,7 @@ export async function POST(req: NextRequest) {
     const title = await fetchBookTitle(baseUrl);
     const slug = slugify(title, bookId);
 
-    const entry = upsertMinimal({ baseUrl, bookId, title, slug });
+    const entry = await upsertMinimal({ baseUrl, bookId, title, slug }, user.id);
 
     return Response.json({
       id: entry.id,
@@ -42,6 +45,7 @@ export async function POST(req: NextRequest) {
       title: entry.title,
       slug: entry.slug,
       totalPages: entry.totalPages,
+      lastPage: entry.lastPage,
     });
   } catch (e) {
     return Response.json(

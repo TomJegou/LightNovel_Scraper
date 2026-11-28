@@ -1,4 +1,6 @@
 import { NextRequest } from "next/server";
+import { requireUser } from "@/lib/auth";
+import { ensureBookText } from "@/lib/book-text";
 import { ensureBookPagesOnDisk, tryFlipBookFromDiskCache } from "@/lib/book-cache";
 import { fetchBookPages, normalizeBookUrl } from "@/lib/fliphtml5";
 import { getBook, upsertBook } from "@/lib/library";
@@ -12,6 +14,8 @@ export const maxDuration = 600;
 export async function POST(req: NextRequest) {
   const rl = rateLimit(req, "pages", 20, 60_000);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
 
   let body: { url?: string; libraryId?: number };
   try {
@@ -32,14 +36,14 @@ export async function POST(req: NextRequest) {
     // Failures here must not break the scan: we catch and continue.
     let libraryId: number | null = null;
     try {
-      const entry = upsertBook({
+      libraryId = await upsertBook({
         baseUrl: book.baseUrl,
         bookId: book.bookId,
         title: book.title,
         slug: book.slug,
         totalPages: book.totalPageCount,
-      });
-      libraryId = entry.id;
+        coverUrl: book.pages[0]?.thumbUrl ?? null,
+      }, user.id);
     } catch (err) {
       console.error("library upsert failed:", err);
     }
@@ -66,7 +70,18 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return Response.json({ ...book, libraryId, pagesCached });
+    // Page text (search index) for the text reader; cheap, single file.
+    if (libraryId !== null) {
+      try {
+        await ensureBookText(libraryId, book.baseUrl, book.searchTextUrl);
+      } catch (err) {
+        console.warn("book-text failed:", err);
+      }
+    }
+
+    const { searchTextUrl: _omit, ...publicBook } = book;
+    void _omit;
+    return Response.json({ ...publicBook, libraryId, pagesCached });
   } catch (e) {
     const requestedId =
       typeof body.libraryId === "number" &&
@@ -76,7 +91,7 @@ export async function POST(req: NextRequest) {
         : null;
     if (requestedId !== null) {
       try {
-        const entry = getBook(requestedId);
+        const entry = await getBook(requestedId, user.id);
         if (entry) {
           const { baseUrl: normalized } = normalizeBookUrl(url);
           if (entry.baseUrl === normalized) {
