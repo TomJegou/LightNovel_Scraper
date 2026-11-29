@@ -1,10 +1,13 @@
 "use client";
 
+import { BookOpen } from "lucide-react";
 import { useState } from "react";
 
-import { BookIcon } from "@/components/icons";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { button, cn, input } from "@/components/ui";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 function safeNext(): string {
   if (typeof window === "undefined") return "/";
@@ -49,52 +52,49 @@ export default function LoginPage() {
       </div>
       <div className="w-full max-w-sm">
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
-          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-accent-fg">
-            <BookIcon size={22} />
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+            <BookOpen className="size-6" />
           </span>
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Welcome back</h1>
-            <p className="text-sm text-muted">Sign in to your library</p>
+            <p className="text-sm text-muted-foreground">Sign in to your library</p>
           </div>
         </div>
         <form
           onSubmit={submit}
-          className="space-y-4 rounded-2xl border border-border bg-surface p-6 shadow-card"
+          className="space-y-4 rounded-2xl border border-border bg-card p-6 shadow-card"
         >
-          <label className="block space-y-1.5 text-sm">
-            <span className="font-medium">Username</span>
-            <input
+          <div className="space-y-1.5">
+            <Label htmlFor="username">Username</Label>
+            <Input
+              id="username"
               autoComplete="username"
               autoCapitalize="none"
               autoFocus
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className={input}
               required
             />
-          </label>
-          <label className="block space-y-1.5 text-sm">
-            <span className="font-medium">Password</span>
-            <input
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="password">Password</Label>
+            <Input
+              id="password"
               type="password"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className={input}
               required
             />
-          </label>
+          </div>
           {error && (
-            <p
-              role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger"
-            >
+            <Alert variant="destructive" className="border-destructive/30 bg-destructive-soft">
               {error}
-            </p>
+            </Alert>
           )}
-          <button type="submit" disabled={busy} className={cn(button("primary", "md"), "w-full")}>
+          <Button type="submit" size="lg" disabled={busy} className="w-full">
             {busy ? "Signing in…" : "Sign in"}
-          </button>
+          </Button>
         </form>
       </div>
     </div>

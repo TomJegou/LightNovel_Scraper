@@ -2,7 +2,9 @@ import type { Metadata, Viewport } from "next";
 import { Inter, Literata } from "next/font/google";
 import "./globals.css";
 
+import { ThemeProvider } from "@/components/theme-provider";
 import { THEME_STORAGE_KEY } from "@/components/theme";
+import { cn } from "@/lib/utils";
 
 const font = Inter({
   variable: "--font-inter",
@@ -30,22 +32,30 @@ export const viewport: Viewport = {
   ],
 };
 
-// Applies the saved theme before first paint (no flash).
-const themeScript = `try{var t=localStorage.getItem(${JSON.stringify(
-  THEME_STORAGE_KEY,
-)});if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
-
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${font.variable} ${reading.variable} h-full antialiased`} suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-      </head>
-      <body className="flex min-h-full flex-col bg-bg text-fg">{children}</body>
+    // suppressHydrationWarning: next-themes sets the class before React hydrates.
+    <html
+      lang="en"
+      className={cn("h-full antialiased", font.variable, reading.variable)}
+      suppressHydrationWarning
+    >
+      <body className="flex min-h-full flex-col">
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+          // Same key as before the move to next-themes: saved choices survive.
+          storageKey={THEME_STORAGE_KEY}
+        >
+          {children}
+        </ThemeProvider>
+      </body>
     </html>
   );
 }

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { continuesParagraph } from "@/lib/fliphtml5/text";
 
-import { button } from "./ui";
+import { Button } from "@/components/ui/button";
 
 type TextPage = { page: number; paragraphs: string[] };
 type TextPayload = { status: "ok" | "none"; pages: TextPage[] };
@@ -153,12 +153,12 @@ export function TextReader({
   };
 
   if (error) {
-    return <p className="py-20 text-center text-sm text-danger">{error}</p>;
+    return <p className="py-20 text-center text-sm text-destructive">{error}</p>;
   }
   if (!data) {
     return (
-      <div className="flex flex-col items-center gap-3 py-24 text-sm text-muted">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+      <div className="flex flex-col items-center gap-3 py-24 text-sm text-muted-foreground">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
         <span>Loading text…</span>
       </div>
     );
@@ -167,12 +167,12 @@ export function TextReader({
     return (
       <div className="mx-auto flex max-w-sm flex-col items-center gap-4 py-24 text-center">
         <p className="font-medium">No text available for this book</p>
-        <p className="text-sm text-muted">
+        <p className="text-sm text-muted-foreground">
           FlipHTML5 doesn’t provide a text layer for it. It can only be read as images.
         </p>
-        <button type="button" onClick={onShowImages} className={button("secondary", "md")}>
+        <Button variant="outline" size="lg" onClick={onShowImages}>
           Show images
-        </button>
+        </Button>
       </div>
     );
   }
@@ -180,28 +180,26 @@ export function TextReader({
   return (
     <div className="mx-auto w-full max-w-[40rem] px-5 pb-24 pt-4">
       <div className="mb-6 flex justify-end gap-1">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           onClick={() => changeSize(-1)}
           disabled={size === SIZES[0]}
-          className={button("ghost", "sm")}
           aria-label="Smaller text"
         >
           A−
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
           onClick={() => changeSize(1)}
           disabled={size === SIZES[SIZES.length - 1]}
-          className={button("ghost", "sm")}
           aria-label="Larger text"
         >
           A+
-        </button>
+        </Button>
       </div>
       <article
         ref={containerRef}
-        className="font-reading leading-[1.75] text-fg"
+        className="font-reading leading-[1.75] text-foreground"
         style={{ fontSize: `${size}px` }}
       >
         {blocks.map((b, i) =>

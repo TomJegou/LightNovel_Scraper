@@ -477,20 +477,52 @@ src/
 │   ├── read/[id]/[slug]/
 │   │   ├── page.tsx                   # Full-screen reader + thumbnail grid
 │   │   └── loading.tsx                # Skeleton shown during scrape
-│   ├── layout.tsx                     # Root layout
-│   ├── page.tsx                       # Home: URL input + library grid
-│   └── globals.css
+│   ├── layout.tsx                     # Root layout (fonts, ThemeProvider)
+│   ├── page.tsx                       # Home: URL input + folders + library grid
+│   └── globals.css                    # Tailwind v4 + shadcn theme tokens
+├── components/
+│   ├── ui/                            # shadcn/ui components (generated, owned)
+│   ├── action-menu.tsx                # "⋮" card menu (DropdownMenu)
+│   ├── form-dialog.tsx                # Form in a Dialog (rename, move, confirm)
+│   ├── theme-provider.tsx             # next-themes wrapper
+│   └── ThemeToggle.tsx, AppHeader.tsx, BookCover.tsx, TextReader.tsx
 └── lib/
+    ├── utils.ts                       # cn() (shadcn)
     ├── book-cache.ts                  # Mirror large+thumb to disk; read helpers
     ├── auth.ts                        # Password check, sessions, requireUser()
     ├── db.ts                          # Postgres pool (pg)
+    ├── dedupe.ts                      # Text fingerprint, duplicate merge
+    ├── folders.ts                     # Per-user folder tree
     ├── library.ts                     # Books + per-user progress queries
     ├── security.ts                    # Allowlist, bounded fetch, rate limit
     └── fliphtml5/
         ├── decoder.ts                 # WASM loader (vm sandbox)
         ├── deString.js                # Upstream Emscripten module (not modified)
+        ├── text.ts                    # Search-index text cleanup
         └── index.ts                   # Scraping pipeline
+test/                                  # npm test (node:test) + real fixtures
 ```
+
+## UI
+
+Built with [shadcn/ui](https://ui.shadcn.com) (Radix base, `radix-nova`
+style, see `components.json`), Tailwind CSS v4 and
+[lucide-react](https://lucide.dev) icons.
+
+- Add a component: `npx shadcn@latest add <name>` (it lands in
+  `src/components/ui/`, which belongs to the project: edit freely, e.g.
+  `input.tsx` is 36 px high on a card background to match the app).
+- Theme tokens are the shadcn ones (`--background`, `--primary`, …) in
+  `src/app/globals.css`, filled with the app's palette, plus a few extras
+  (`--border-strong`, `--subtle`, `--destructive-soft`, `--overlay`,
+  `--shadow`).
+- Light / dark / system via [next-themes](https://github.com/pacocoursey/next-themes)
+  (`.dark` class on `<html>`, saved under `ln.theme` in localStorage).
+
+> On Windows, if `shadcn add` fails with
+> `Cannot find module …\node_modules\npm\bin\npm-cli.js`, install the
+> dependencies it prints with `npm install …` and run it again: it then
+> only writes the files.
 
 ## License
 

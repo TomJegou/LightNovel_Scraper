@@ -1,111 +1,139 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
 /*
- * Design tokens. Light is the default; dark applies when the OS prefers it
- * (unless the user forced light) or when the user forced dark.
- * `data-theme` on <html> is set by the inline script in layout.tsx.
+ * Theme: shadcn/ui tokens (https://ui.shadcn.com/docs/theming) filled with
+ * the app's palette (warm neutrals + indigo). Light by default; next-themes
+ * puts `.dark` on <html> when the user picks dark, or picks "system" and
+ * the OS is dark.
+ *
+ * Extra tokens, not part of shadcn: --border-strong (hovered borders),
+ * --subtle (tertiary text), --destructive-soft (error backgrounds),
+ * --overlay (buttons over covers), --shadow (cards).
  */
+@custom-variant dark (&:is(.dark *));
+
 :root {
   color-scheme: light;
-  --bg: #f6f5f2;
-  --surface: #ffffff;
-  --surface-2: #efede8;
+  --radius: 0.5rem;
+
+  --background: #f6f5f2;
+  --foreground: #1b1a18;
+  --card: #ffffff;
+  --card-foreground: #1b1a18;
+  --popover: #ffffff;
+  --popover-foreground: #1b1a18;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --secondary: #efede8;
+  --secondary-foreground: #1b1a18;
+  --muted: #efede8;
+  --muted-foreground: #5d5950;
+  /* Hover / selected backgrounds (menus, picked folder): a soft indigo. */
+  --accent: #e8e7fd;
+  --accent-foreground: #1b1a18;
+  --destructive: #c2321f;
   --border: #e3e0d9;
+  /* Form controls (inputs, radios): a step darker than card borders. */
+  --input: #d3cfc6;
+  --ring: #4f46e5;
+
   --border-strong: #cfcbc2;
-  --fg: #1b1a18;
-  --muted: #5d5950;
   --subtle: #8b867b;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-fg: #ffffff;
-  --accent-soft: #e8e7fd;
-  --danger: #c2321f;
-  --danger-soft: #fbe9e6;
+  --destructive-soft: #fbe9e6;
   --overlay: rgb(20 18 15 / 0.55);
   --shadow: 0 1px 2px rgb(20 18 15 / 0.06), 0 4px 16px rgb(20 18 15 / 0.06);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #0e0e10;
-    --surface: #17171a;
-    --surface-2: #202024;
-    --border: #2a2a2f;
-    --border-strong: #3a3a41;
-    --fg: #ececee;
-    --muted: #a5a5ae;
-    --subtle: #6f6f78;
-    --accent: #8b8cf6;
-    --accent-hover: #a2a3f8;
-    --accent-fg: #0e0e10;
-    --accent-soft: #24244a;
-    --danger: #f2826f;
-    --danger-soft: #3a1c17;
-    --overlay: rgb(0 0 0 / 0.6);
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 4px 16px rgb(0 0 0 / 0.3);
-  }
-}
-
-:root[data-theme="dark"] {
+.dark {
   color-scheme: dark;
-  --bg: #0e0e10;
-  --surface: #17171a;
-  --surface-2: #202024;
+
+  --background: #0e0e10;
+  --foreground: #ececee;
+  --card: #17171a;
+  --card-foreground: #ececee;
+  --popover: #17171a;
+  --popover-foreground: #ececee;
+  --primary: #8b8cf6;
+  --primary-foreground: #0e0e10;
+  --secondary: #202024;
+  --secondary-foreground: #ececee;
+  --muted: #202024;
+  --muted-foreground: #a5a5ae;
+  --accent: #24244a;
+  --accent-foreground: #ececee;
+  --destructive: #f2826f;
   --border: #2a2a2f;
+  --input: #3a3a41;
+  --ring: #8b8cf6;
+
   --border-strong: #3a3a41;
-  --fg: #ececee;
-  --muted: #a5a5ae;
   --subtle: #6f6f78;
-  --accent: #8b8cf6;
-  --accent-hover: #a2a3f8;
-  --accent-fg: #0e0e10;
-  --accent-soft: #24244a;
-  --danger: #f2826f;
-  --danger-soft: #3a1c17;
+  --destructive-soft: #3a1c17;
   --overlay: rgb(0 0 0 / 0.6);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 4px 16px rgb(0 0 0 / 0.3);
 }
 
 @theme inline {
-  --color-bg: var(--bg);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-border: var(--border);
-  --color-border-strong: var(--border-strong);
-  --color-fg: var(--fg);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
-  --color-subtle: var(--subtle);
+  --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-fg: var(--accent-fg);
-  --color-accent-soft: var(--accent-soft);
-  --color-danger: var(--danger);
-  --color-danger-soft: var(--danger-soft);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-border-strong: var(--border-strong);
+  --color-subtle: var(--subtle);
+  --color-destructive-soft: var(--destructive-soft);
   --color-overlay: var(--overlay);
   --shadow-card: var(--shadow);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
   --font-reading: var(--font-literata), Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-html {
-  background: var(--bg);
-}
-
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font-sans);
-  -webkit-tap-highlight-color: transparent;
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* Text reader body font. */
-.font-reading {
-  font-family: var(--font-literata), Georgia, serif;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply bg-background font-sans;
+  }
+  body {
+    @apply bg-background text-foreground;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  /* Keyboard focus for plain elements (links, cards); shadcn components
+     replace it with their own ring via outline-none + ring utilities. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }

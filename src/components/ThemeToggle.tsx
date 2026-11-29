@@ -1,10 +1,12 @@
 "use client";
 
+import { Monitor, Moon, Sun } from "lucide-react";
+import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
 
-import { MonitorIcon, MoonIcon, SunIcon } from "./icons";
-import { THEME_STORAGE_KEY, type ThemePref } from "./theme";
-import { button } from "./ui";
+import { Button } from "@/components/ui/button";
+
+import type { ThemePref } from "./theme";
 
 const ORDER: ThemePref[] = ["system", "light", "dark"];
 const LABEL: Record<ThemePref, string> = {
@@ -13,44 +15,26 @@ const LABEL: Record<ThemePref, string> = {
   dark: "Theme: dark",
 };
 
-const listeners = new Set<() => void>();
+const noop = () => () => {};
 
-function read(): ThemePref {
-  const t = document.documentElement.dataset.theme;
-  return t === "light" || t === "dark" ? t : "system";
-}
-
-function apply(pref: ThemePref) {
-  const root = document.documentElement;
-  if (pref === "system") delete root.dataset.theme;
-  else root.dataset.theme = pref;
-  try {
-    if (pref === "system") localStorage.removeItem(THEME_STORAGE_KEY);
-    else localStorage.setItem(THEME_STORAGE_KEY, pref);
-  } catch {
-    // Storage unavailable: theme still applies for this page view.
-  }
-  listeners.forEach((l) => l());
-}
-
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => listeners.delete(l);
-}
-
+/** Cycles system → light → dark (next-themes). */
 export function ThemeToggle() {
-  const pref = useSyncExternalStore(subscribe, read, () => "system" as ThemePref);
+  const { theme, setTheme } = useTheme();
+  // The saved theme is only known in the browser: render "system" until then.
+  const mounted = useSyncExternalStore(noop, () => true, () => false);
+  const pref: ThemePref =
+    mounted && (theme === "light" || theme === "dark") ? theme : "system";
   const next = ORDER[(ORDER.indexOf(pref) + 1) % ORDER.length];
-  const Icon = pref === "light" ? SunIcon : pref === "dark" ? MoonIcon : MonitorIcon;
+  const Icon = pref === "light" ? Sun : pref === "dark" ? Moon : Monitor;
   return (
-    <button
-      type="button"
-      onClick={() => apply(next)}
-      className={button("ghost", "icon")}
+    <Button
+      variant="ghost"
+      size="icon-lg"
+      onClick={() => setTheme(next)}
       aria-label={`${LABEL[pref]} (switch to ${next})`}
       title={LABEL[pref]}
     >
       <Icon />
-    </button>
+    </Button>
   );
 }

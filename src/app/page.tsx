@@ -4,23 +4,36 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { ActionMenu } from "@/components/ActionMenu";
-import { AppHeader } from "@/components/AppHeader";
-import { BookCover } from "@/components/BookCover";
-import { Dialog } from "@/components/Dialog";
 import {
-  ChevronDownIcon,
+  ArrowDownWideNarrowIcon,
   ChevronRightIcon,
   FolderIcon,
+  FolderInputIcon,
   FolderPlusIcon,
-  MoveIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
-  SortIcon,
-  TrashIcon,
-} from "@/components/icons";
-import { button, cn, input } from "@/components/ui";
+  Trash2Icon,
+} from "lucide-react";
+
+import { ActionMenu } from "@/components/action-menu";
+import { AppHeader } from "@/components/AppHeader";
+import { BookCover } from "@/components/BookCover";
+import { FormDialog } from "@/components/form-dialog";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 
 type LibraryEntry = {
   id: number;
@@ -172,7 +185,7 @@ function flattenTree(folders: Folder[]): { folder: Folder; depth: number }[] {
 function ProgressBar({ value, className }: { value: number; className?: string }) {
   return (
     <div className={cn("h-1 w-full overflow-hidden rounded-full bg-border", className)}>
-      <div className="h-full rounded-full bg-accent" style={{ width: `${value}%` }} />
+      <div className="h-full rounded-full bg-primary" style={{ width: `${value}%` }} />
     </div>
   );
 }
@@ -182,7 +195,7 @@ function ContinueCard({ entry }: { entry: LibraryEntry }) {
   return (
     <Link
       href={readHref(entry)}
-      className="group flex gap-4 rounded-2xl border border-border bg-surface p-3 shadow-card transition-colors hover:border-border-strong sm:p-4"
+      className="group flex gap-4 rounded-2xl border border-border bg-card p-3 shadow-card transition-colors hover:border-border-strong sm:p-4"
     >
       <BookCover
         id={entry.id}
@@ -191,14 +204,14 @@ function ContinueCard({ entry }: { entry: LibraryEntry }) {
         className="w-20 shrink-0 rounded-lg sm:w-24"
       />
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-accent">
+        <p className="text-xs font-medium uppercase tracking-wide text-primary">
           Continue reading
         </p>
         <h2 className="line-clamp-2 text-base font-semibold leading-snug sm:text-lg">
           {titleOf(entry)}
         </h2>
         <ProgressBar value={pct} className="max-w-xs" />
-        <p className="text-xs text-muted">
+        <p className="text-xs text-muted-foreground">
           Page {entry.lastPage} of {entry.totalPages || "?"} · {pct}% ·{" "}
           {formatRelative(entry.lastReadAt)}
         </p>
@@ -261,7 +274,7 @@ function BookCard({
           <BookCover id={entry.id} title={titleOf(entry)} hasCover={entry.hasCover} />
           {pct > 0 && (
             <div className="absolute inset-x-0 bottom-0 h-1 bg-black/30">
-              <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+              <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
             </div>
           )}
         </div>
@@ -295,12 +308,12 @@ function BookCard({
           },
           {
             label: "Move to…",
-            icon: <MoveIcon size={14} />,
+            icon: <FolderInputIcon size={14} />,
             onSelect: () => onAction({ kind: "move-book", entry }),
           },
           {
             label: "Remove",
-            icon: <TrashIcon size={14} />,
+            icon: <Trash2Icon size={14} />,
             danger: true,
             onSelect: () => onAction({ kind: "remove-book", entry }),
           },
@@ -346,13 +359,13 @@ function FolderCard({
         type="button"
         onClick={() => onOpen(folder.id)}
         className={cn(
-          "flex w-full items-center gap-3 rounded-xl border bg-surface px-3 py-3 pr-11 text-left shadow-card transition-colors",
+          "flex w-full items-center gap-3 rounded-xl border bg-card px-3 py-3 pr-11 text-left shadow-card transition-colors",
           drop.over
-            ? "border-accent bg-accent-soft"
+            ? "border-primary bg-accent"
             : "border-border hover:border-border-strong",
         )}
       >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-primary">
           <FolderIcon size={18} />
         </span>
         <span className="min-w-0">
@@ -371,12 +384,12 @@ function FolderCard({
           },
           {
             label: "Move to…",
-            icon: <MoveIcon size={14} />,
+            icon: <FolderInputIcon size={14} />,
             onSelect: () => onAction({ kind: "move-folder", folder }),
           },
           {
             label: "Delete",
-            icon: <TrashIcon size={14} />,
+            icon: <Trash2Icon size={14} />,
             danger: true,
             onSelect: () => onAction({ kind: "delete-folder", folder }),
           },
@@ -405,8 +418,8 @@ function Crumb({
       aria-current={current ? "page" : undefined}
       className={cn(
         "max-w-48 truncate rounded-md px-1.5 py-0.5 transition-colors",
-        current ? "font-semibold text-fg" : "text-muted hover:bg-surface-2 hover:text-fg",
-        drop.over && "bg-accent-soft text-accent",
+        current ? "font-semibold text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        drop.over && "bg-accent text-primary",
       )}
       {...drop.props}
     >
@@ -419,10 +432,10 @@ function SkeletonGrid() {
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
       {Array.from({ length: 5 }, (_, i) => (
-        <div key={i} className="animate-pulse">
-          <div className="aspect-2/3 rounded-xl bg-surface-2" />
-          <div className="mt-2 h-3.5 w-4/5 rounded bg-surface-2" />
-          <div className="mt-1.5 h-3 w-1/2 rounded bg-surface-2" />
+        <div key={i}>
+          <Skeleton className="aspect-2/3 rounded-xl" />
+          <Skeleton className="mt-2 h-3.5 w-4/5" />
+          <Skeleton className="mt-1.5 h-3 w-1/2" />
         </div>
       ))}
     </div>
@@ -442,35 +455,38 @@ function FolderPicker({
   exclude?: Set<number>;
 }) {
   const rows = flattenTree(folders);
-  const option = (id: number | null, label: string, depth: number, disabled: boolean) => (
-    <label
-      key={id ?? "root"}
-      className={cn(
-        "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm",
-        value === id ? "bg-accent-soft text-fg" : "hover:bg-surface-2",
-        disabled && "pointer-events-none opacity-40",
-      )}
-      style={{ paddingLeft: `${0.5 + depth * 1.1}rem` }}
-    >
-      <input
-        type="radio"
-        name="destination"
-        className="accent-accent"
-        checked={value === id}
-        disabled={disabled}
-        onChange={() => onChange(id)}
-      />
-      <FolderIcon size={14} className="shrink-0 text-subtle" />
-      <span className="truncate">{label}</span>
-    </label>
-  );
+  // RadioGroup values are strings: "root" or the folder id.
+  const option = (id: number | null, label: string, depth: number, disabled: boolean) => {
+    const v = id === null ? "root" : String(id);
+    return (
+      <Label
+        key={v}
+        htmlFor={`dest-${v}`}
+        className={cn(
+          "cursor-pointer rounded-lg px-2 py-1.5 font-normal",
+          value === id ? "bg-accent text-accent-foreground" : "hover:bg-muted",
+          disabled && "pointer-events-none opacity-40",
+        )}
+        style={{ paddingLeft: `${0.5 + depth * 1.1}rem` }}
+      >
+        <RadioGroupItem id={`dest-${v}`} value={v} disabled={disabled} />
+        <FolderIcon size={14} className="shrink-0 text-subtle" />
+        <span className="truncate">{label}</span>
+      </Label>
+    );
+  };
   return (
-    <div className="max-h-72 space-y-0.5 overflow-y-auto rounded-xl border border-border p-1">
+    <RadioGroup
+      value={value === null ? "root" : String(value)}
+      onValueChange={(v) => onChange(v === "root" ? null : Number(v))}
+      aria-label="Destination folder"
+      className="max-h-72 gap-0.5 overflow-y-auto rounded-xl border border-border p-1"
+    >
       {option(null, "Library (root)", 0, false)}
       {rows.map(({ folder, depth }) =>
         option(folder.id, folder.name, depth + 1, exclude?.has(folder.id) ?? false),
       )}
-    </div>
+    </RadioGroup>
   );
 }
 
@@ -539,7 +555,7 @@ function ActionDialog({
       const { entry } = state;
       const original = entry.originalTitle ?? entry.bookId;
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title="Rename book"
           submitLabel="Save"
@@ -552,46 +568,44 @@ function ActionDialog({
             )
           }
         >
-          <input
+          <Input
             autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={200}
-            className={input}
             aria-label="Title"
           />
           <p className="flex flex-wrap items-center gap-x-2 text-xs text-subtle">
             <span className="truncate">Original: {original}</span>
             {text !== original && (
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="xs"
+                className="h-auto px-0"
                 onClick={() => setText(original)}
-                className="font-medium text-accent hover:underline"
               >
                 Restore
-              </button>
+              </Button>
             )}
           </p>
-        </Dialog>
+        </FormDialog>
       );
     }
     case "remove-book":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title="Remove from library?"
+          description={`“${titleOf(state.entry)}” and your reading position will be removed.`}
           submitLabel="Remove"
           danger
           onSubmit={() => run(() => api(`/api/library/${state.entry.id}`, "DELETE"))}
-        >
-          <p className="text-sm text-muted">
-            “{titleOf(state.entry)}” and your reading position will be removed.
-          </p>
-        </Dialog>
+        />
       );
     case "move-book":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title={`Move “${titleOf(state.entry)}”`}
           submitLabel="Move"
@@ -600,11 +614,11 @@ function ActionDialog({
           }
         >
           <FolderPicker folders={folders} value={target} onChange={setTarget} />
-        </Dialog>
+        </FormDialog>
       );
     case "new-folder":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title="New folder"
           submitLabel="Create"
@@ -612,38 +626,36 @@ function ActionDialog({
             run(() => api("/api/folders", "POST", { name: text, parentId: currentFolder }))
           }
         >
-          <input
+          <Input
             autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={100}
             placeholder="Folder name"
-            className={input}
             aria-label="Folder name"
           />
-        </Dialog>
+        </FormDialog>
       );
     case "rename-folder":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title="Rename folder"
           submitLabel="Save"
           onSubmit={() => run(() => api(`/api/folders/${state.folder.id}`, "PATCH", { name: text }))}
         >
-          <input
+          <Input
             autoFocus
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={100}
-            className={input}
             aria-label="Folder name"
           />
-        </Dialog>
+        </FormDialog>
       );
     case "move-folder":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title={`Move folder “${state.folder.name}”`}
           submitLabel="Move"
@@ -657,22 +669,18 @@ function ActionDialog({
             onChange={setTarget}
             exclude={subtreeIds(state.folder.id, folders)}
           />
-        </Dialog>
+        </FormDialog>
       );
     case "delete-folder":
       return (
-        <Dialog
+        <FormDialog
           {...common}
           title="Delete folder?"
+          description={`“${state.folder.name}” will be deleted. Its books and subfolders are kept: they move up one level.`}
           submitLabel="Delete"
           danger
           onSubmit={() => run(() => api(`/api/folders/${state.folder.id}`, "DELETE"))}
-        >
-          <p className="text-sm text-muted">
-            “{state.folder.name}” will be deleted. Its books and subfolders are kept: they
-            move up one level.
-          </p>
-        </Dialog>
+        />
       );
   }
 }
@@ -886,11 +894,11 @@ export default function Home() {
 
       <main className="mx-auto max-w-6xl space-y-8 px-4 py-6 sm:py-8">
         <form onSubmit={handleAdd} className="space-y-2">
-          <label htmlFor="book-url" className="text-sm font-medium text-muted">
+          <Label htmlFor="book-url" className="text-muted-foreground">
             {inFolder ? `Add a book to “${crumbs.at(-1)?.name}”` : "Add a book"}
-          </label>
+          </Label>
           <div className="flex gap-2">
-            <input
+            <Input
               id="book-url"
               // Not type="url": it would refuse links pasted without "https://",
               // which the server accepts.
@@ -900,26 +908,18 @@ export default function Home() {
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://online.fliphtml5.com/…"
-              className={input}
               spellCheck={false}
               autoComplete="off"
             />
-            <button
-              type="submit"
-              disabled={resolving || !url.trim()}
-              className={button("primary", "md")}
-            >
-              <PlusIcon size={16} />
+            <Button type="submit" size="lg" disabled={resolving || !url.trim()}>
+              <PlusIcon />
               <span className="hidden sm:inline">{resolving ? "Adding…" : "Add"}</span>
-            </button>
+            </Button>
           </div>
           {error && (
-            <p
-              role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger"
-            >
+            <Alert variant="destructive" className="border-destructive/30 bg-destructive-soft">
               {error}
-            </p>
+            </Alert>
           )}
         </form>
 
@@ -950,45 +950,36 @@ export default function Home() {
               <h1 className="text-xl font-semibold tracking-tight">Library</h1>
             )}
             {library && (
-              <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted">
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                 {searching || !inFolder ? library.length : (visibleBooks?.length ?? 0)}
               </span>
             )}
             <div className="flex-1" />
             {library && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="lg"
                 onClick={() => setDialog({ kind: "new-folder" })}
-                className={button("secondary", "sm")}
                 title={inFolder ? "New subfolder here" : "New folder"}
               >
-                <FolderPlusIcon size={15} />
+                <FolderPlusIcon />
                 <span className="hidden sm:inline">New folder</span>
-              </button>
+              </Button>
             )}
             {library && library.length > 1 && (
-              <label className="relative flex items-center">
-                <span className="sr-only">Sort by</span>
-                <SortIcon
-                  size={15}
-                  className="pointer-events-none absolute left-2.5 text-subtle"
-                />
-                <select
-                  value={sort}
-                  onChange={(e) => changeSort(e.target.value as SortKey)}
-                  className={cn(input, "h-9 w-auto cursor-pointer appearance-none pl-8 pr-8")}
-                >
+              <Select value={sort} onValueChange={(v) => changeSort(v as SortKey)}>
+                <SelectTrigger aria-label="Sort by" className="h-9 bg-card">
+                  <ArrowDownWideNarrowIcon className="text-subtle" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
                   {(Object.keys(SORTS) as SortKey[]).map((k) => (
-                    <option key={k} value={k}>
+                    <SelectItem key={k} value={k}>
                       {SORTS[k].label}
-                    </option>
+                    </SelectItem>
                   ))}
-                </select>
-                <ChevronDownIcon
-                  size={15}
-                  className="pointer-events-none absolute right-2.5 text-subtle"
-                />
-              </label>
+                </SelectContent>
+              </Select>
             )}
             {library && library.length > 4 && (
               <div className="relative w-full sm:w-56">
@@ -996,13 +987,13 @@ export default function Home() {
                   size={15}
                   className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
                 />
-                <input
+                <Input
                   type="search"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                   placeholder="Search all books"
                   aria-label="Search library"
-                  className={cn(input, "h-9 pl-8")}
+                  className="pl-8"
                 />
               </div>
             )}
@@ -1013,7 +1004,7 @@ export default function Home() {
           ) : library.length === 0 && folders.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border-strong px-6 py-14 text-center">
               <p className="font-medium">Your library is empty</p>
-              <p className="mt-1 text-sm text-muted">
+              <p className="mt-1 text-sm text-muted-foreground">
                 Paste a FlipHTML5 book link above to add your first book.
               </p>
             </div>
@@ -1036,13 +1027,13 @@ export default function Home() {
               )}
 
               {searching && visibleBooks?.length === 0 && visibleFolders.length === 0 ? (
-                <p className="py-10 text-center text-sm text-muted">
+                <p className="py-10 text-center text-sm text-muted-foreground">
                   Nothing matches “{filter}”.
                 </p>
               ) : nothingHere ? (
                 <div className="rounded-2xl border border-dashed border-border-strong px-6 py-12 text-center">
                   <p className="font-medium">This folder is empty</p>
-                  <p className="mt-1 text-sm text-muted">
+                  <p className="mt-1 text-sm text-muted-foreground">
                     Drag books here, use “Move to…” in a book’s menu, or add a link above.
                   </p>
                 </div>

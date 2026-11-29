@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { cn } from "./ui";
+import { cn } from "@/lib/utils";
 
 /** Deterministic hue from the title so placeholders differ per book. */
 function hue(seed: string): number {
@@ -28,7 +28,7 @@ export function BookCover({
 
   return (
     <div
-      className={cn("relative aspect-2/3 overflow-hidden bg-surface-2", className)}
+      className={cn("relative aspect-2/3 overflow-hidden bg-muted", className)}
       style={
         showImage
           ? undefined

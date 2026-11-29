@@ -15,13 +15,15 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   DownloadIcon,
-  GridIcon,
   ImageIcon,
-  TextIcon,
-} from "@/components/icons";
+  LayoutGridIcon,
+  TypeIcon,
+} from "lucide-react";
+
 import { TextReader } from "@/components/TextReader";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { button, cn } from "@/components/ui";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 type FlipPage = {
   index: number;
@@ -410,11 +412,13 @@ export default function ReaderPage() {
 
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip">
-      <header className="sticky top-0 z-40 border-b border-border bg-bg/90 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-1 px-2 sm:gap-2 sm:px-4">
-          <Link href="/" className={button("ghost", "icon")} aria-label="Back to library" title="Library (Esc)">
-            <ChevronLeftIcon />
-          </Link>
+          <Button asChild variant="ghost" size="icon-lg">
+            <Link href="/" aria-label="Back to library" title="Library (Esc)">
+              <ChevronLeftIcon />
+            </Link>
+          </Button>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold">{displayTitle}</h1>
             <p className="font-mono text-[11px] text-subtle">
@@ -426,60 +430,58 @@ export default function ReaderPage() {
             </p>
           </div>
           {book && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-lg"
               onClick={() => switchMode(mode === "text" ? "image" : "text")}
-              className={button("ghost", "icon")}
               aria-label={mode === "text" ? "Show page images" : "Show text"}
               title={mode === "text" ? "Page images" : "Text"}
             >
-              {mode === "text" ? <ImageIcon /> : <TextIcon />}
-            </button>
+              {mode === "text" ? <ImageIcon /> : <TypeIcon />}
+            </Button>
           )}
           {book && mode === "image" && (
-            <a href="#pages" className={button("ghost", "icon")} aria-label="All pages" title="All pages">
-              <GridIcon />
-            </a>
+            <Button asChild variant="ghost" size="icon-lg">
+              <a href="#pages" aria-label="All pages" title="All pages">
+                <LayoutGridIcon />
+              </a>
+            </Button>
           )}
           {book && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-lg"
               onClick={handleDownload}
               disabled={status === "downloading"}
-              className={button("ghost", "icon")}
               aria-label="Download ZIP"
               title={status === "downloading" ? "Packaging…" : "Download ZIP"}
             >
               {status === "downloading" ? (
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
               ) : (
                 <DownloadIcon />
               )}
-            </button>
+            </Button>
           )}
           <ThemeToggle />
         </div>
         <div className="h-0.5 w-full bg-border">
-          <div className="h-full bg-accent transition-[width] duration-200" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
         </div>
         {error && book && (
-          <div role="alert" className="border-t border-danger/30 bg-danger-soft px-4 py-2 text-xs text-danger">
+          <div role="alert" className="border-t border-destructive/30 bg-destructive-soft px-4 py-2 text-xs text-destructive">
             {error}
           </div>
         )}
         {notice && (
           <div
             role="status"
-            className="flex items-center gap-3 border-t border-accent/30 bg-accent-soft px-4 py-2 text-xs text-fg"
+            className="flex items-center gap-3 border-t border-primary/30 bg-accent px-4 py-2 text-xs text-foreground"
           >
             <span className="flex-1">{notice}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="font-medium text-accent hover:underline"
-            >
+            <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setNotice(null)}>
               OK
-            </button>
+            </Button>
           </div>
         )}
       </header>
@@ -501,14 +503,14 @@ export default function ReaderPage() {
         {error && !book ? (
           <div className="flex max-w-sm flex-col items-center gap-4 text-center">
             <p className="font-medium">This book could not be loaded.</p>
-            <p className="text-sm text-muted">{error}</p>
-            <Link href="/" className={button("secondary", "md")}>
-              Back to library
-            </Link>
+            <p className="text-sm text-muted-foreground">{error}</p>
+            <Button asChild variant="outline" size="lg">
+              <Link href="/">Back to library</Link>
+            </Button>
           </div>
         ) : loading || !book ? (
-          <div className="flex flex-col items-center gap-3 text-center text-sm text-muted">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+          <div className="flex flex-col items-center gap-3 text-center text-sm text-muted-foreground">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
             <span>
               {status === "bootstrapping"
                 ? "Loading book…"
@@ -548,7 +550,7 @@ export default function ReaderPage() {
               aria-label="Previous page"
               className="group absolute inset-y-0 left-0 flex w-1/3 items-center justify-start pl-2 disabled:pointer-events-none md:pl-4"
             >
-              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-surface/90 text-fg opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
+              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
                 <ChevronLeftIcon size={22} />
               </span>
             </button>
@@ -559,7 +561,7 @@ export default function ReaderPage() {
               aria-label="Next page"
               className="group absolute inset-y-0 right-0 flex w-1/3 items-center justify-end pr-2 disabled:pointer-events-none md:pr-4"
             >
-              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-surface/90 text-fg opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
+              <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
                 <ChevronRightIcon size={22} />
               </span>
             </button>
@@ -572,12 +574,12 @@ export default function ReaderPage() {
       {book && currentPage && (
         <nav
           aria-label="Page navigation"
-          className="sticky bottom-0 z-30 border-t border-border bg-bg/90 pb-[env(safe-area-inset-bottom)] backdrop-blur"
+          className="sticky bottom-0 z-30 border-t border-border bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur"
         >
           <div className="mx-auto flex h-14 max-w-3xl items-center gap-3 px-3">
-            <button type="button" onClick={goPrev} disabled={!hasPrev} className={button("secondary", "icon")} aria-label="Previous page">
+            <Button variant="outline" size="icon-lg" onClick={goPrev} disabled={!hasPrev} aria-label="Previous page">
               <ChevronLeftIcon />
-            </button>
+            </Button>
             <input
               type="range"
               min={1}
@@ -585,24 +587,24 @@ export default function ReaderPage() {
               value={currentIndex + 1}
               onChange={(e) => setCurrentIndex(Number(e.target.value) - 1)}
               aria-label="Go to page"
-              className="h-1.5 flex-1 cursor-pointer accent-accent"
+              className="h-1.5 flex-1 cursor-pointer accent-primary"
             />
-            <button type="button" onClick={goNext} disabled={!hasNext} className={button("secondary", "icon")} aria-label="Next page">
+            <Button variant="outline" size="icon-lg" onClick={goNext} disabled={!hasNext} aria-label="Next page">
               <ChevronRightIcon />
-            </button>
+            </Button>
           </div>
         </nav>
       )}
 
       {/* Thumbnail grid */}
       {book && mode === "image" && (
-        <section id="pages" className="scroll-mt-16 border-t border-border bg-surface">
+        <section id="pages" className="scroll-mt-16 border-t border-border bg-card">
           <div className="mx-auto max-w-6xl px-4 py-6">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-semibold">All pages</h2>
-              <button type="button" onClick={closeReader} className={button("ghost", "sm")}>
+              <Button variant="ghost" onClick={closeReader}>
                 Close (Esc)
-              </button>
+              </Button>
             </div>
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
               {book.pages.map((p) => {
@@ -616,8 +618,8 @@ export default function ReaderPage() {
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }}
                     className={cn(
-                      "group relative block aspect-2/3 overflow-hidden rounded-lg border bg-surface-2 transition",
-                      active ? "border-accent ring-2 ring-accent/40" : "border-border hover:border-border-strong",
+                      "group relative block aspect-2/3 overflow-hidden rounded-lg border bg-muted transition",
+                      active ? "border-primary ring-2 ring-primary/40" : "border-border hover:border-border-strong",
                     )}
                     aria-label={`Go to page ${p.pageNumber}`}
                     aria-current={active ? "page" : undefined}
