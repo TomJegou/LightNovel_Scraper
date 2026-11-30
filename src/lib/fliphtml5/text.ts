@@ -45,11 +45,33 @@ export function parseSearchText(src: string): string[] | null {
   }
 }
 
+/**
+ * Page footer added by the uploader, always at the very end of a page's
+ * text, in several forms seen in the wild:
+ *   "Page 8  Goldenagato | mp4directs.com"
+ *   "7 Goldenagato | mp4directs.com"
+ *   "Page 9 Goldenagato | https://mp4directs.com"
+ *   "Page|11  Goldenagato| https://mp4directs.com"
+ *   "Page 108Goldenagato | mp4directs.com"
+ * The uploader is a single token: a wider match could start at an earlier
+ * number of the real text ("…100 points. Page 8 …") and eat it.
+ */
+const PAGE_FOOTER =
+  /(?:^|\s)(?:page\s*\|?\s*)?\d{1,4}\s*[^\s|\d][^\s|]{1,39}\s*\|\s*(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+\S*\s*$/i;
+
+/** Remove the uploader's page footer, if any (only the matched span). */
+export function stripPageFooter(raw: string): string {
+  return PAGE_FOOTER.test(raw) ? raw.replace(PAGE_FOOTER, "").trimEnd() : raw;
+}
+
 /** Uploader watermarks / page furniture to drop, e.g. "Page 110 Foo | https://…". */
 const NOISE_LINE = [
   /^page\s+\d+\b.*\|\s*https?:\/\/\S+$/i,
   /^https?:\/\/\S+$/i,
+  // A line that is only "<uploader> | <domain>" (a footer cut from its number).
+  /^[^\s|]{2,40}\s*\|\s*(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+\S*$/i,
   /^\d{1,4}$/, // bare page numbers
+  /^page\s*\|?\s*\d{1,4}$/i, // "Page 231": illustration pages only carry their number
 ];
 
 function isNoise(line: string): boolean {
@@ -104,7 +126,11 @@ function paragraphsFromLines(raw: string): string[] {
 /** Turn one page's raw text into paragraphs. */
 export function cleanPageText(raw: string): string[] {
   if (!raw || !raw.trim()) return [];
-  const text = raw.replace(/^﻿/, "");
+  // Footer first, on the raw text: in the space layout its inner spaces
+  // would otherwise split it into "Page 8" + "Goldenagato | …" paragraphs,
+  // and in the CRLF layout it would be glued into a paragraph that
+  // continues on the next page.
+  const text = stripPageFooter(raw.replace(/^﻿/, ""));
   const paragraphs = /\r?\n/.test(text) ? paragraphsFromLines(text) : paragraphsFromSpaces(text);
   // A page that is only noise (e.g. a watermark) counts as empty.
   return paragraphs;

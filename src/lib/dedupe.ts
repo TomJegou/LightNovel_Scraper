@@ -30,8 +30,22 @@ export function fingerprintFromPages(pages: string[]): string | null {
     .filter((p) => p.length > 0);
   const length = normalised.reduce((n, p) => n + p.length, 0);
   if (length < MIN_FINGERPRINT_CHARS) return null;
-  return crypto.createHash("sha256").update(normalised.join("\n")).digest("hex");
+  return `${FINGERPRINT_VERSION}:${crypto.createHash("sha256").update(normalised.join("\n")).digest("hex")}`;
 }
+
+/**
+ * Stored fingerprints carry the version of the text cleaning that produced
+ * them. Bump it whenever cleanPageText changes what it keeps: older values
+ * are recomputed (backfill) instead of silently never matching new books.
+ *   v1 (no prefix): footers without "https://" were kept.
+ *   v2: page footers stripped (stripPageFooter).
+ */
+const FINGERPRINT_VERSION = "v2";
+/** Stored when the book has too little text: computed, nothing to compare. */
+const NO_FINGERPRINT = `${FINGERPRINT_VERSION}:none`;
+
+const isCurrent = (stored: string | null): stored is string =>
+  stored !== null && stored.startsWith(`${FINGERPRINT_VERSION}:`);
 
 /**
  * Compute and store the fingerprint of a book whose text is already stored
@@ -43,25 +57,30 @@ export async function ensureFingerprint(bookId: number): Promise<string | null> 
     [bookId],
   );
   if (!row) return null;
-  if (row.fingerprint) return row.fingerprint;
+  if (isCurrent(row.fingerprint)) {
+    return row.fingerprint === NO_FINGERPRINT ? null : row.fingerprint;
+  }
   if (row.text_status !== "ok") return null;
   const fingerprint = fingerprintFromPages(await getBookTextPages(bookId));
-  if (fingerprint) {
-    await query(`UPDATE books SET fingerprint = $2 WHERE id = $1`, [bookId, fingerprint]);
-  }
+  await query(`UPDATE books SET fingerprint = $2 WHERE id = $1`, [
+    bookId,
+    fingerprint ?? NO_FINGERPRINT,
+  ]);
   return fingerprint;
 }
 
 /**
- * Fingerprint the books that have text but no fingerprint yet (books
- * scanned before duplicate detection existed). Cheap: the text is in the DB.
+ * Fingerprint the books that have text but no current fingerprint (scanned
+ * before duplicate detection, or fingerprinted by an older cleaning).
+ * Cheap: the text is in the DB.
  */
 export async function backfillFingerprints(limit = 50): Promise<number> {
   const rows = await query<{ id: number }>(
     `SELECT id FROM books
-     WHERE fingerprint IS NULL AND text_status = 'ok'
+     WHERE text_status = 'ok'
+       AND (fingerprint IS NULL OR fingerprint NOT LIKE $2)
      ORDER BY id LIMIT $1`,
-    [limit],
+    [limit, `${FINGERPRINT_VERSION}:%`],
   );
   for (const r of rows) await ensureFingerprint(r.id);
   return rows.length;
@@ -71,6 +90,8 @@ export async function backfillFingerprints(limit = 50): Promise<number> {
 export async function findDuplicateOf(bookId: number): Promise<number | null> {
   const fingerprint = await ensureFingerprint(bookId);
   if (!fingerprint) return null;
+  // Books still carrying an older fingerprint version would never match.
+  await backfillFingerprints();
   const rows = await query<{ id: number }>(
     `SELECT id FROM books WHERE fingerprint = $1 AND id <> $2 ORDER BY id LIMIT 1`,
     [fingerprint, bookId],

@@ -404,6 +404,11 @@ needed.
 - Cleaned on read (`src/lib/fliphtml5/text.ts`): paragraph rebuilding for
   both known layouts (space-separated / CRLF lines), watermark and page
   number removal, paragraphs split across pages are merged.
+- The uploader's page footer at the end of each page
+  (`Page 8  Goldenagato | mp4directs.com`, `7 Goldenagato | …`,
+  `Page|11  Goldenagato| https://…`) is stripped before anything else
+  (`stripPageFooter`). Illustration pages whose only text is `Page 231`
+  count as image pages. Checked on 5,359 real pages: no footer left.
 - The reader's **Text** toggle shows the book as one scrollable article
   (Literata, adjustable size). Pages without text (illustrations) are shown
   as images inline. The page being read is tracked while scrolling, so
@@ -416,6 +421,10 @@ book gets a **fingerprint**: the SHA-256 of its page text, cleaned like the
 text mode (watermarks and page numbers dropped), lower-cased and reduced
 to letters and digits (`src/lib/dedupe.ts`). Books with under 2000 such
 characters (image-only) get none.
+
+Fingerprints are versioned (`v2:<sha256>`): when the text cleaning changes
+what it keeps, bump `FINGERPRINT_VERSION` and the older values are
+recomputed from the stored text on the next library load.
 
 - `POST /api/pages` fetches the text **before** the images. If another
   book has the same fingerprint, the newer of the two is merged into the
