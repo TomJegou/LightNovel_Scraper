@@ -207,6 +207,45 @@ over HTTPS (`X-Forwarded-Proto` is honoured).
 All API routes run on the Node.js runtime and require a valid session
 (`401` otherwise), except `POST /api/auth/login`.
 
+### `POST /api/auth/login`
+
+```json
+{ "username": "tom.jegou@homelab.lan", "password": "…" }
+```
+
+Returns `200 { "username": "…" }` and sets the `ln_session` cookie
+(httpOnly, `SameSite=Lax`, 90 days, `Secure` over HTTPS; see _Accounts_).
+The username is matched case-insensitively. Wrong credentials, a missing
+field, a username over 64 characters or a password over 256 all give the
+same `401 { "error": "Invalid credentials" }`, and an unknown user takes as
+long as a wrong password, so nothing tells whether an account exists.
+Each login also deletes expired sessions.
+
+Rate limit: **10 req/min/IP**.
+
+### `POST /api/auth/logout`
+
+Deletes the session server-side and clears the cookie. Returns `204`.
+Needs the `ln_session` cookie to be present (`src/proxy.ts` answers `401`
+without it), but not valid: an expired session still logs out cleanly.
+
+### `GET /api/auth/me`
+
+`200 { "username": "…" }` for the signed-in user, `401` otherwise. Used by
+the header (initials and sign-out button).
+
+### `GET /api/cover/:id`
+
+The book's cover (first page thumbnail), for the library grid. The book
+must be in the signed-in user's library (`404` otherwise, `400` if the id
+is malformed). Served from the disk cache (`<id>/thumb/0001.webp`) when
+present, else fetched from FlipHTML5 through the allowlist (10 MiB cap).
+`404` when the book has no cover or the upstream fails; the client then
+shows a coloured placeholder with the title. Sent with
+`Cache-Control: private, max-age=86400` and `nosniff`.
+
+Rate limit: **600 req/min/IP**.
+
 ### `POST /api/resolve`
 
 Lightweight resolver used by the home page. Validates the URL, fetches
