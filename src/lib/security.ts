@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 
 /**
  * Strict allowlist of hosts we are willing to reach from the server.
- * Anything outside this set is refused up-front to mitigate SSRF.
+ * Anything outside this set is refused to mitigate SSRF, including redirect
+ * targets (see fetchUpstream).
  *
  * Note: this does NOT protect against DNS rebinding or DNS entries that
  * resolve to private/internal IPs. For a production deployment you should
@@ -25,7 +26,7 @@ export function isAllowedUpstream(target: string): URL | null {
   return url;
 }
 
-export const ALLOWED_IMAGE_TYPES = new Set<string>([
+const ALLOWED_IMAGE_TYPES = new Set<string>([
   "image/webp",
   "image/jpeg",
   "image/jpg",
@@ -51,7 +52,54 @@ export const LIMITS = {
   downloadConcurrency: 6,
 };
 
-export async function boundedFetch(
+/** Browser-like User-Agent sent to FlipHTML5 (it rejects some bot UAs). */
+export const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
+
+const MAX_REDIRECTS = 5;
+
+/** Non-2xx answer from FlipHTML5. */
+export class UpstreamHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+/**
+ * GET an allowlisted FlipHTML5 URL with size and time limits. Redirects are
+ * followed only to allowlisted hosts. Throws on a refused URL, a non-2xx
+ * answer (UpstreamHttpError) or an oversized body.
+ */
+export async function fetchUpstream(
+  target: string,
+  { maxBytes = LIMITS.imageMaxBytes, referer = false }: { maxBytes?: number; referer?: boolean } = {},
+): Promise<{ body: Uint8Array; contentType: string | null }> {
+  let url = isAllowedUpstream(target);
+  for (let hop = 0; url; hop++) {
+    const { response, body } = await boundedFetch(url.toString(), {
+      headers: {
+        "user-agent": USER_AGENT,
+        ...(referer ? { referer: `${url.protocol}//${url.host}/` } : {}),
+      },
+      cache: "no-store",
+      redirect: "manual",
+      maxBytes,
+    });
+    const location = response.headers.get("location");
+    if (response.status >= 300 && response.status < 400 && location) {
+      if (hop >= MAX_REDIRECTS) throw new Error("Too many redirects");
+      url = isAllowedUpstream(new URL(location, url).toString());
+      continue;
+    }
+    if (!response.ok) throw new UpstreamHttpError(response.status);
+    return { body, contentType: response.headers.get("content-type") };
+  }
+  throw new Error("URL not on the upstream allowlist");
+}
+
+async function boundedFetch(
   url: string,
   init: RequestInit & { maxBytes?: number } = {},
 ): Promise<{ response: Response; body: Uint8Array }> {
@@ -70,6 +118,7 @@ export async function boundedFetch(
   try {
     const response = await fetch(url, { ...rest, signal: controller.signal });
     if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
       return { response, body: new Uint8Array() };
     }
 
@@ -110,7 +159,9 @@ type Bucket = { count: number; resetAt: number };
 const buckets = new Map<string, Bucket>();
 
 /**
- * Very small in-memory fixed-window rate limiter, keyed by caller IP + route.
+ * Very small in-memory fixed-window rate limiter, keyed by client address +
+ * route. The address comes from X-Forwarded-For / X-Real-IP, so it is only
+ * reliable behind a reverse proxy that sets those headers.
  * Good enough for a self-hosted single-instance deployment. For multi-instance
  * deployments, swap this for a shared store (Redis / Upstash / etc).
  */
@@ -126,6 +177,7 @@ export function rateLimit(
     "unknown";
   const key = `${ip}::${route}`;
   const now = Date.now();
+  evictExpiredBuckets(now);
   const bucket = buckets.get(key);
 
   if (!bucket || bucket.resetAt <= now) {
@@ -165,12 +217,8 @@ export function sanitizeError(
   return fallback;
 }
 
-/**
- * Occasionally evict stale buckets so the map cannot grow unboundedly.
- * Called opportunistically by rateLimit consumers that are already hot.
- */
-export function evictExpiredBuckets() {
-  const now = Date.now();
+/** Evict stale buckets once the map gets large, so it cannot grow unboundedly. */
+function evictExpiredBuckets(now: number) {
   if (buckets.size < 512) return;
   for (const [key, b] of buckets) {
     if (b.resetAt <= now) buckets.delete(key);

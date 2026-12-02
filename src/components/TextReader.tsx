@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { continuesParagraph } from "@/lib/fliphtml5/text";
-
+import { Spinner } from "@/components/Spinner";
 import { Button } from "@/components/ui/button";
+import { apiFetch, errorText } from "@/lib/api-client";
+import { continuesParagraph } from "@/lib/fliphtml5/text";
 
 type TextPage = { page: number; paragraphs: string[] };
 type TextPayload = { status: "ok" | "none"; pages: TextPage[] };
@@ -71,7 +72,7 @@ export function TextReader({
   const [error, setError] = useState<string | null>(null);
   const [size, setSize] = useState(18);
   const containerRef = useRef<HTMLDivElement>(null);
-  /** Page index we reported ourselves (scroll) — don't scroll back to it. */
+  /** Page index already scrolled to or reported while scrolling: no scroll back to it. */
   const emittedRef = useRef<number | null>(null);
   const didInitialScroll = useRef(false);
 
@@ -82,13 +83,9 @@ export function TextReader({
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/library/${bookId}/text`, { cache: "no-store" })
-      .then(async (r) => {
-        const body = (await r.json()) as TextPayload | { error: string };
-        if (!r.ok) throw new Error("error" in body ? body.error : `HTTP ${r.status}`);
-        if (!cancelled) setData(body as TextPayload);
-      })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+    apiFetch<TextPayload>(`/api/library/${bookId}/text`)
+      .then((body) => !cancelled && setData(body))
+      .catch((e) => !cancelled && setError(errorText(e)));
     return () => {
       cancelled = true;
     };
@@ -158,7 +155,7 @@ export function TextReader({
   if (!data) {
     return (
       <div className="flex flex-col items-center gap-3 py-24 text-sm text-muted-foreground">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
+        <Spinner />
         <span>Loading text…</span>
       </div>
     );

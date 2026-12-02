@@ -8,12 +8,17 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ApiError, apiFetch, errorText } from "@/lib/api-client";
 
 function safeNext(): string {
   if (typeof window === "undefined") return "/";
   const next = new URL(window.location.href).searchParams.get("next");
-  // Only same-origin relative paths.
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  if (!next) return "/";
+  // Only same-origin targets ("/\evil.com" resolves to another origin).
+  const target = new URL(next, window.location.origin);
+  return target.origin === window.location.origin
+    ? target.pathname + target.search + target.hash
+    : "/";
 }
 
 export default function LoginPage() {
@@ -27,20 +32,18 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch("/api/auth/login", {
+      await apiFetch("/api/auth/login", {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: { username, password },
+        redirectOn401: false,
       });
-      if (!res.ok) {
-        const p = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(
-          res.status === 401 ? "Invalid username or password." : (p.error ?? `HTTP ${res.status}`),
-        );
-      }
       window.location.replace(safeNext());
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(
+        err instanceof ApiError && err.status === 401
+          ? "Invalid username or password."
+          : errorText(err),
+      );
       setBusy(false);
     }
   }
@@ -88,7 +91,7 @@ export default function LoginPage() {
             />
           </div>
           {error && (
-            <Alert variant="destructive" className="border-destructive/30 bg-destructive-soft">
+            <Alert variant="destructive">
               {error}
             </Alert>
           )}

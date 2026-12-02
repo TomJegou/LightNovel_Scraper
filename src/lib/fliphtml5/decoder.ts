@@ -93,6 +93,10 @@ function loadDecoder(): Promise<Sandbox> {
     }
     return sandbox as unknown as Sandbox;
   })();
+  // A failed init must not stick: the next call tries again.
+  cached.catch(() => {
+    cached = null;
+  });
   return cached;
 }
 

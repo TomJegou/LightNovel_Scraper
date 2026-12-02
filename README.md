@@ -22,9 +22,11 @@ renders them in a clean, keyboard-navigable viewer.
   numbered `0001.webp`, `0002.webp`, ...
 - **Accounts**: username/password login (no self sign-up — accounts are
   created with the admin CLI). Sessions are server-side in Postgres.
-- **Library & resume**: scanned books are stored in **PostgreSQL**; the
-  reading position is saved **per user on the server**, so you resume on
-  any device (phone, PC…).
+- **Shared library & resume**: scanned books are stored in **PostgreSQL**
+  in one library shared by every account (a book scanned by anyone is
+  available to all). The reading position is saved **per user on the
+  server**, so you resume on any device (phone, PC…). Each user can hide
+  books from their own view ("Show hidden" brings them back).
 - **Folders & renaming**: organise your library in folders and subfolders
   (drag & drop or "Move to…"), and give any book your own title. Both are
   per user.
@@ -71,10 +73,10 @@ Home scan   ──► /api/resolve  ──► fetch <title> HTML ─► upsert b
                 /read/[id]/[slug]?p=N
 Reader mount ──► /api/library/:id ──► baseUrl + metadata
              ──► /api/pages        ──► fetch config.js ─► WASM decrypt ─► pages[]
-                               └──► mirror large+thumb .webp ─► BOOK_CACHE_DIR
+                               └──► mirror large+thumb .webp (+ .svg overlays) ─► BOOK_CACHE_DIR
              ──► PUT /api/progress/:id ──► debounced save of current page
 Images       ──► /api/library-cache  (if mirror complete) or /api/image (proxy)
-ZIP          ──► /api/download     ──► parallel downloads ─► streamed ZIP
+ZIP          ──► /api/download     ──► parallel downloads ─► ZIP (built, then streamed)
 ```
 
 `/api/resolve` is intentionally lightweight: it only fetches the book's
@@ -84,8 +86,9 @@ once the reader route mounts, which keeps the home page responsive.
 
 ## Requirements
 
-- Node.js **20.9+** (tested with Node 24). `npm test` needs **22.18+**
-  (native TypeScript type stripping and `module.registerHooks`).
+- Node.js **22.18+** (tested with Node 24): `npm test` relies on native
+  TypeScript type stripping and `module.registerHooks`, and `npm run admin`
+  on `--env-file-if-exists`.
 - A FlipHTML5 book URL. Every form below is rewritten to
   `https://online.fliphtml5.com/<owner>/<book>/` (the pasted host itself is
   never fetched):
@@ -116,7 +119,7 @@ Then open [http://localhost:3000](http://localhost:3000) and sign in.
 | Command          | Description                                      |
 | ---------------- | ------------------------------------------------ |
 | `npm run dev`    | Start the Next.js dev server                     |
-| `npm run build`  | Production build (emits a `standalone` bundle)   |
+| `npm run build`  | Production build with webpack (emits a `standalone` bundle) |
 | `npm run start`  | Run the production build locally                 |
 | `npm run lint`   | Lint with ESLint                                  |
 | `npm test`       | Unit tests (`node:test`, no network, no database) |
@@ -145,8 +148,9 @@ The container runs `migrate` automatically on start. Passwords are hashed
 with scrypt; the session cookie (`ln_session`, httpOnly, 90 days) holds
 a random token whose SHA-256 is stored in `sessions`. All API routes
 check the session; `src/proxy.ts` redirects anonymous visitors to
-`/login`. Each user has their own library (`user_books`) and reading
-progress; a book scanned by several users is stored and cached once.
+`/login`. The library (`books`) is shared by every user; `user_books`
+holds each user's own layer on it (custom title, folder, hidden flag), and
+reading progress is per user.
 
 ## Docker
 
@@ -159,8 +163,14 @@ The project ships with a multi-stage `Dockerfile` based on
 
 ```bash
 docker build -t lightnovel-scraper:latest .
-docker run -d --name lightnovel-scraper -p 46460:3000 lightnovel-scraper:latest
+docker run -d --name lightnovel-scraper -p 46460:3000 \
+  -e DATABASE_URL=postgres://lightnovel:<password>@<db-host>:5432/lightnovel \
+  -v lightnovel-data:/data lightnovel-scraper:latest
 ```
+
+The container needs a reachable PostgreSQL (`DATABASE_URL`): it applies
+the schema on start and exits if the database is unavailable. Compose
+(below) runs both.
 
 ### Build & run with Docker Compose
 
@@ -187,7 +197,8 @@ and an HTTP healthcheck. The container runs as the non-root `nextjs` user
 
 - **PostgreSQL** (`db` service, volume `lightnovel-pg`): users, sessions,
   books, reading progress. Set `POSTGRES_PASSWORD` in `.env` before the
-  first `docker compose up`.
+  first `docker compose up`; it is inserted as is in `DATABASE_URL`, so
+  avoid `@ : / ? #` in it (or percent-encode them).
 - **Page cache** (`BOOK_CACHE_DIR`, volume `lightnovel-data` at
   `/data/book-cache/<bookId>/{large,thumb,overlay}/`): after a full scrape,
   every asset is mirrored to disk and a `.complete` marker is written.
@@ -205,13 +216,26 @@ over HTTPS (`X-Forwarded-Proto` is honoured).
 ## API
 
 All API routes run on the Node.js runtime and require a valid session
-(`401` otherwise), except `POST /api/auth/login`.
+(`401` otherwise), except `POST /api/auth/login`. Errors are JSON
+`{ "error": "…" }`, except for the image routes and `429 Too many
+requests` (plain text).
+
+### Session: `/api/auth/*`
+
+| Route | Body | Effect |
+| --- | --- | --- |
+| `POST /api/auth/login` | `{ "username", "password" }` | Sets the `ln_session` cookie, returns `{ "username" }`; `401` on bad credentials. **10 req/min/IP** |
+| `POST /api/auth/logout` | | Ends the session, `204` |
+| `GET /api/auth/me` | | `{ "username" }` of the signed-in user |
 
 ### `POST /api/resolve`
 
 Lightweight resolver used by the home page. Validates the URL, fetches
 only the book's HTML page to extract the title, and upserts a minimal
 library entry (with `total_pages = 0` placeholder on first insert).
+Nothing is added when that page cannot be fetched: `400` for a link that
+is not a FlipHTML5 book, `404` when FlipHTML5 does not know the book,
+`502` when FlipHTML5 cannot be reached.
 
 Request:
 
@@ -234,9 +258,9 @@ Response:
 
 The home page uses `{ id, slug }` to redirect to `/read/[id]/[slug]?p=N`,
 where `N` is the user's saved `lastPage` (defaults to `1`
-if the user never opened the book). Existing library
-entries are not clobbered: `total_pages` and `first_seen_at` are
-preserved on conflict.
+if the user never opened the book). On an existing book, `total_pages`
+and `first_seen_at` are kept, and so are the title and slug when the page
+has no `<title>`. Adding a book you hid shows it again.
 
 Rate limit: **30 req/min/IP**.
 
@@ -273,13 +297,15 @@ Response:
 The call also upserts the book into the server-side library so it shows
 up on the home page. `libraryId` is returned so the reader can key its
 reading progress against a stable id.
-`pagesCached` is `true` when **all** large and thumb images for the book
-were written under `BOOK_CACHE_DIR` (otherwise `false` and the reader
+`pagesCached` is `true` when **all** large and thumb images (and SVG
+overlays, where pages have one) were written under `BOOK_CACHE_DIR` (otherwise `false` and the reader
 falls back to the live image proxy).
 
 The first successful scrape for a book can take a long time (download cap
 matches the ZIP pipeline). The route allows up to **600 s** server time
-(`maxDuration`).
+(`maxDuration`). Errors: `400` / `404` / `502` as for `/api/resolve`;
+when FlipHTML5 fails but the book is fully mirrored on disk (and the
+request carries its `libraryId`), the book is served from the mirror.
 
 Rate limit: **20 req/min/IP**.
 
@@ -288,18 +314,20 @@ Rate limit: **20 req/min/IP**.
 Proxies a FlipHTML5 CDN image. The `u` parameter must point to a host in
 the allowlist (`online.fliphtml5.com`, `static.fliphtml5.com`) over HTTPS.
 Returns the binary with a safe, whitelisted `Content-Type` and
-`X-Content-Type-Options: nosniff`.
+`X-Content-Type-Options: nosniff`. Redirects are followed only to
+allowlisted hosts; an upstream error gives `502`.
 
 Rate limit: **600 req/min/IP**.
 
-### `GET /api/library-cache?id=<n>&page=<label>&kind=<large|thumb>`
+### `GET /api/library-cache?id=<n>&page=<label>&kind=<large|thumb|overlay>`
 
-Serves a previously mirrored `.webp` from `BOOK_CACHE_DIR` (no upstream
-fetch). Query parameters:
+Serves a previously mirrored `.webp` (or `.svg` overlay, sanitised and
+sent with a restrictive CSP) from `BOOK_CACHE_DIR` (no upstream fetch).
+Query parameters:
 
 - `id` — library row id (positive integer).
 - `page` — same label as in the scrape payload (e.g. `0001`), max 6 digits.
-- `kind` — `large` (default) or `thumb`.
+- `kind` — `large` (default), `thumb` or `overlay`.
 
 The handler checks the book exists in the database and that `page` is in range
 when `totalPages` is known. Returns `404` if the file is missing (e.g.
@@ -309,16 +337,20 @@ Rate limit: **600 req/min/IP**.
 
 ### `POST /api/download`
 
-Same body as `/api/pages`. Streams a ZIP archive named `<slug>.zip` that
-contains the numbered pages (`0001.webp`, `0002.webp`, ...).
+Same body as `/api/pages`. Returns a ZIP archive named `<slug>.zip` with
+the numbered pages (`0001.webp`, `0002.webp`, ...), their `.svg`
+overlays if any, and `_errors.txt` listing pages that failed. The archive
+is built in memory from FlipHTML5, then streamed.
 
 Rate limit: **4 req/min/IP**. Aggregate size is capped to protect the
 server from abuse.
 
 ### `GET /api/library`
 
-Returns the signed-in user's books (most recent access first, up to
-1000) and folders.
+Returns the shared library as seen by the signed-in user (most recent
+access first), without the books they hid
+(`?includeHidden=1` lists them too, with `"hidden": true`), and their
+folders.
 
 ```json
 {
@@ -332,8 +364,11 @@ Returns the signed-in user's books (most recent access first, up to
       "slug": "book-title",
       "totalPages": 261,
       "folderId": 3,
+      "hasCover": true,
       "firstSeenAt": 1734000000000,
-      "lastReadAt": 1734100000000
+      "lastReadAt": 1734100000000,
+      "lastPage": 12,
+      "hidden": false
     }
   ],
   "folders": [{ "id": 3, "name": "Light novels", "parentId": null }]
@@ -359,28 +394,31 @@ Rate limit: **120 req/min/IP**.
 ### `PATCH /api/library/:id`
 
 Per-user changes: `{ "title": "My title" }` renames (`null` or blank
-restores the original), `{ "folderId": 3 }` moves (`null` = root). Both
-can be sent together. Returns the updated entry; `404` if the book or the
-folder is not the user's. Rate limit: **120 req/min/IP**.
+restores the original), `{ "folderId": 3 }` moves (`null` = root),
+`{ "hidden": false }` shows a hidden book again. Fields can be combined.
+Returns the updated entry; `404` if the book does not exist or the folder
+is not the user's. Rate limit: **120 req/min/IP**.
 
 ### Folders
 
 | Route | Body | Effect |
 | --- | --- | --- |
-| `GET /api/folders` | | `{ "folders": [...] }` |
 | `POST /api/folders` | `{ "name", "parentId" }` | Create (`parentId` `null` = root), `201` |
 | `PATCH /api/folders/:id` | `{ "name"?, "parentId"? }` | Rename and/or move |
 | `DELETE /api/folders/:id` | | Delete, `204`; its books and subfolders move up one level |
 
-Names are 1–100 characters and unique (case-insensitive) within a parent
-(`409` otherwise). Folders nest 8 levels deep at most and cannot be moved
+Folders are listed by `GET /api/library`. Names are 1–100 characters and
+unique (case-insensitive) within a parent (`409` otherwise). Folders nest 8 levels deep at most and cannot be moved
 into themselves. Rate limit: **120 req/min/IP**.
 
 ### `DELETE /api/library/:id`
 
-Removes the book from **your** library (and your progress on it). When no
-other user has it, the book and its on-disk cache are deleted. Returns `204`. Rate limit:
-**60 req/min/IP**.
+**Hides** the book for the current user only: the library is shared, so the
+book stays for everyone else, and your reading position is kept. Undo with
+`PATCH /api/library/:id { "hidden": false }` or by adding the book again;
+`GET /api/library?includeHidden=1` lists hidden books too (`hidden: true`).
+Books are never deleted from the shared library through the API. Returns
+`204`, `404` if the book does not exist. Rate limit: **60 req/min/IP**.
 
 ### `GET /api/library/:id/text`
 
@@ -391,6 +429,12 @@ Book text, one entry per page, split into paragraphs:
 ```
 
 `status` is `"none"` (and `pages` empty) when the book has no text layer.
+
+### `GET /api/cover/:id`
+
+The book's cover (first page thumbnail): from the disk mirror when
+present, else proxied from FlipHTML5. `404` when there is none.
+Rate limit: **600 req/min/IP**.
 
 ## Text mode
 
@@ -415,12 +459,13 @@ The same volume is often uploaded at several FlipHTML5 addresses. Each
 book gets a **fingerprint**: the SHA-256 of its page text, cleaned like the
 text mode (watermarks and page numbers dropped), lower-cased and reduced
 to letters and digits (`src/lib/dedupe.ts`). Books with under 2000 such
-characters (image-only) get none.
+characters (image-only) get none (stored as an empty fingerprint, so they
+are not computed again).
 
 - `POST /api/pages` fetches the text **before** the images. If another
   book has the same fingerprint, the newer of the two is merged into the
-  older: every user keeps the book (with their folder and custom title),
-  the most recent reading position wins, then the newer row and its disk
+  older: each user's folder, custom title and hidden flag move to the kept
+  book, the most recent reading position wins, then the newer row and its disk
   cache are deleted. When the book being opened is the newer one, the
   answer is `{ "duplicateOf": { id, slug, title, lastPage } }` and the
   reader opens the older copy with a notice.
@@ -432,23 +477,27 @@ characters (image-only) get none.
 ## Reading progress
 
 Stored per user in the `reading_progress` table. The reader saves the
-current page (debounced ~1.5 s) with `PUT /api/progress/:id`
-(`{ "page": N }`); `GET /api/library` and `GET /api/library/:id`
-return `lastPage` for the signed-in user.
+current page (debounced ~1.5 s, flushed when leaving the reader) with
+`PUT /api/progress/:id` (`{ "page": N }`, `204`; `404` if the book does
+not exist; **120 req/min/IP**); `GET /api/library` and
+`GET /api/library/:id` return `lastPage` for the signed-in user.
 
 ## Security
 
 This app was designed with self-hosting in mind. A dedicated helper lives
 at `src/lib/security.ts` and is reused by every route:
 
-- **Strict host allowlist** for all outbound HTTPS traffic — blocks SSRF
-  attempts like `http://127.0.0.1/`, `file://`, metadata endpoints, etc.
+- **Strict host allowlist** for all outbound HTTPS traffic, redirect
+  targets included (`fetchUpstream`) — blocks SSRF attempts like
+  `http://127.0.0.1/`, `file://`, metadata endpoints, etc.
 - **Bounded `fetch`** with a 20 s timeout and per-call byte limits
   (2 MiB for `config.js`, 10 MiB per image, 3 GiB aggregate for the ZIP).
 - **Content-Type sanitization** on the image proxy: unknown MIME types
   fall back to `image/webp` and `nosniff` is always set.
-- **Fixed-window rate limiter** per caller IP + route (in-memory; swap for
-  Redis/Upstash for multi-instance deployments).
+- **Fixed-window rate limiter** per client address + route (in-memory;
+  swap for Redis/Upstash for multi-instance deployments). The address is
+  read from `X-Forwarded-For` / `X-Real-IP`: only meaningful behind a
+  reverse proxy that sets them, since a direct client can forge them.
 - **Production-safe errors** via `sanitizeError()` that logs details
   server-side but only exposes a generic message to clients.
 
@@ -465,16 +514,22 @@ src/
 ├── proxy.ts                           # Redirects anonymous users to /login
 ├── app/
 │   ├── api/
-│   │   ├── auth/{login,logout,me}/        # Session endpoints
-│   │   ├── progress/[id]/route.ts         # Save reading position
+│   │   ├── auth/{login,logout,me}/    # Session endpoints
+│   │   ├── cover/[id]/route.ts        # Book cover (disk mirror or proxy)
 │   │   ├── download/route.ts          # ZIP download
+│   │   ├── folders/route.ts           # Create folder (POST)
+│   │   ├── folders/[id]/route.ts      # Rename / move / delete folder
 │   │   ├── image/route.ts             # Image proxy
-│   │   ├── library-cache/route.ts     # Serve mirrored large/thumb from disk
+│   │   ├── library-cache/route.ts     # Serve mirrored assets from disk
 │   │   ├── library/route.ts           # Library listing (GET)
-│   │   ├── library/[id]/route.ts      # Library entry (GET / DELETE)
+│   │   ├── library/[id]/route.ts      # Library entry (GET / PATCH / DELETE = hide)
+│   │   ├── library/[id]/text/route.ts # Book text for the text mode
 │   │   ├── pages/route.ts             # Full scrape + upsert + disk mirror
+│   │   ├── progress/[id]/route.ts     # Save reading position
 │   │   └── resolve/route.ts           # Lightweight title resolver (+ minimal upsert)
+│   ├── login/page.tsx                 # Sign-in form
 │   ├── read/[id]/[slug]/
+│   │   ├── layout.tsx                 # Reader metadata
 │   │   ├── page.tsx                   # Full-screen reader + thumbnail grid
 │   │   └── loading.tsx                # Skeleton shown during scrape
 │   ├── layout.tsx                     # Root layout (fonts, ThemeProvider)
@@ -482,19 +537,28 @@ src/
 │   └── globals.css                    # Tailwind v4 + shadcn theme tokens
 ├── components/
 │   ├── ui/                            # shadcn/ui components (generated, owned)
-│   ├── action-menu.tsx                # "⋮" card menu (DropdownMenu)
-│   ├── form-dialog.tsx                # Form in a Dialog (rename, move, confirm)
-│   ├── theme-provider.tsx             # next-themes wrapper
+│   ├── library/                       # Home page pieces: BookCard, FolderCard (+ Crumb),
+│   │                                  #   ContinueCard, ActionDialog, drag & drop, model
+│   ├── ActionMenu.tsx                 # "⋮" card menu (DropdownMenu)
+│   ├── FormDialog.tsx                 # Form in a Dialog (rename, move, confirm)
+│   ├── ThemeProvider.tsx, theme.ts    # next-themes wrapper, theme key and type
+│   ├── ProgressBar.tsx, Spinner.tsx   # Small shared UI pieces
 │   └── ThemeToggle.tsx, AppHeader.tsx, BookCover.tsx, TextReader.tsx
 └── lib/
     ├── utils.ts                       # cn() (shadcn)
-    ├── book-cache.ts                  # Mirror large+thumb to disk; read helpers
+    ├── api-client.ts                  # Browser: apiFetch(), readerHref()
+    ├── folder-tree.ts                 # Folder path / subtree / indented list
+    ├── format.ts                      # Relative dates
     ├── auth.ts                        # Password check, sessions, requireUser()
-    ├── db.ts                          # Postgres pool (pg)
+    ├── book-cache.ts                  # Mirror page assets to disk; read helpers
+    ├── book-text.ts                   # Store / read the page text
+    ├── db.ts                          # Postgres pool (pg), withTransaction()
     ├── dedupe.ts                      # Text fingerprint, duplicate merge
     ├── folders.ts                     # Per-user folder tree
-    ├── library.ts                     # Books + per-user progress queries
-    ├── security.ts                    # Allowlist, bounded fetch, rate limit
+    ├── http.ts                        # Route helpers: authorize, parseId, JSON body, errors
+    ├── library.ts                     # Shared books + per-user layer and progress
+    ├── security.ts                    # Allowlist, fetchUpstream, rate limit
+    ├── session-cookie.ts              # Session cookie name and lifetime
     └── fliphtml5/
         ├── decoder.ts                 # WASM loader (vm sandbox)
         ├── deString.js                # Upstream Emscripten module (not modified)

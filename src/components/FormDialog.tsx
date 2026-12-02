@@ -57,7 +57,7 @@ export function FormDialog({
           </DialogHeader>
           {children}
           {error && (
-            <Alert variant="destructive" className="border-destructive/30 bg-destructive-soft">
+            <Alert variant="destructive">
               {error}
             </Alert>
           )}

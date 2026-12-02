@@ -1,8 +1,9 @@
 import {
   ALLOWED_UPSTREAM_HOSTS,
-  boundedFetch,
+  fetchUpstream,
   isAllowedUpstream,
   LIMITS,
+  UpstreamHttpError,
 } from "@/lib/security";
 import { deString } from "./decoder";
 import { parseSearchText } from "./text";
@@ -30,7 +31,8 @@ export type FlipBook = {
   totalPageCount: number;
   pages: FlipPage[];
   /** Absolute URL of the search-text index (page text), if declared. */
-  searchTextUrl?: string;
+  /** Search index (page text); null when the book has none we may fetch. */
+  searchTextUrl?: string | null;
 };
 
 /**
@@ -52,36 +54,28 @@ export function slugify(title: string | null | undefined, fallback: string): str
 const TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
 
 function decodeHtmlEntities(s: string): string {
+  // `&amp;` goes last so "&amp;lt;" stays "&lt;" (no double decoding).
   return s
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&nbsp;/g, " ")
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&amp;/g, "&");
 }
 
+/**
+ * Title from the book's HTML page; null when the page has none.
+ * Throws when the page cannot be fetched (e.g. the book does not exist).
+ */
 export async function fetchBookTitle(baseUrl: string): Promise<string | null> {
-  try {
-    const { response, body } = await boundedFetch(baseUrl, {
-      headers: {
-        "user-agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-      },
-      cache: "no-store",
-      maxBytes: LIMITS.configMaxBytes,
-    });
-    if (!response.ok) return null;
-    const html = new TextDecoder("utf-8").decode(body);
-    const m = html.match(TITLE_RE);
-    if (!m) return null;
-    const raw = decodeHtmlEntities(m[1]).replace(/\s+/g, " ").trim();
-    return raw.length > 0 ? raw.slice(0, 200) : null;
-  } catch {
-    return null;
-  }
+  const { body } = await fetchUpstream(baseUrl, { maxBytes: LIMITS.configMaxBytes });
+  const m = new TextDecoder("utf-8").decode(body).match(TITLE_RE);
+  if (!m) return null;
+  const raw = decodeHtmlEntities(m[1]).replace(/\s+/g, " ").trim();
+  return raw.length > 0 ? raw.slice(0, 200) : null;
 }
 
 export type RawPage = {
@@ -168,6 +162,9 @@ const RESERVED_FIRST_SEGMENTS = new Set<string>([
   "homepage",
 ]);
 
+/** The pasted link is not a FlipHTML5 book; the message is meant for the user. */
+export class BookUrlError extends Error {}
+
 /**
  * Normalize a FlipHTML5 book URL into the canonical base
  * https://online.fliphtml5.com/<owner>/<book>/. Accepts, among others:
@@ -188,7 +185,7 @@ export function normalizeBookUrl(input: string): { baseUrl: string; bookId: stri
   try {
     u = new URL(withScheme);
   } catch {
-    throw new Error(`Invalid URL: ${input}`);
+    throw new BookUrlError("This is not a valid URL.");
   }
 
   const host = u.hostname.toLowerCase();
@@ -196,21 +193,23 @@ export function normalizeBookUrl(input: string): { baseUrl: string; bookId: stri
     (u.protocol !== "https:" && u.protocol !== "http:") ||
     !(BOOK_PAGE_HOSTS.has(host) || ALLOWED_UPSTREAM_HOSTS.has(host))
   ) {
-    throw new Error(`Unsupported host: ${u.hostname}`);
+    throw new BookUrlError(`Not a FlipHTML5 link (host: ${u.hostname}).`);
   }
 
   const segments = u.pathname.split("/").filter(Boolean);
   if (segments.length < 2) {
-    throw new Error(
+    throw new BookUrlError(
       "URL does not look like a FlipHTML5 book (expected /<owner>/<book>/...).",
     );
   }
   const [owner, book] = segments;
   if (RESERVED_FIRST_SEGMENTS.has(owner.toLowerCase())) {
-    throw new Error("This is a FlipHTML5 bookcase or site page, not a book: open the book and copy its link.");
+    throw new BookUrlError(
+      "This is a FlipHTML5 bookcase or site page, not a book: open the book and copy its link.",
+    );
   }
   if (!/^[a-z0-9_-]{1,64}$/i.test(owner) || !/^[a-z0-9_-]{1,64}$/i.test(book)) {
-    throw new Error("URL contains unexpected characters in owner/book segments.");
+    throw new BookUrlError("URL contains unexpected characters in owner/book segments.");
   }
   // Whatever the pasted form (http, www., the fliphtml5.com book page with
   // its title slug, static.…), the reader lives on online.fliphtml5.com.
@@ -338,41 +337,49 @@ export function buildPages(
   return { pages, warnings };
 }
 
-/**
- * Fetches and decrypts the book metadata, returning the ordered list of pages.
- */
-export async function fetchBookPages(inputUrl: string): Promise<FlipBook> {
-  const { baseUrl, bookId } = normalizeBookUrl(inputUrl);
-
+/** `javascript/config.js` of a book, with its `bookConfig` decrypted. */
+async function fetchConfig(
+  baseUrl: string,
+): Promise<{ htmlConfig: HtmlConfig; bookConfig: BookConfig }> {
   const configUrl = new URL("javascript/config.js", baseUrl).toString();
-  if (!isAllowedUpstream(configUrl)) {
-    throw new Error("Resolved config URL is not on the allowlist");
+  let body: Uint8Array;
+  try {
+    ({ body } = await fetchUpstream(configUrl, { maxBytes: LIMITS.configMaxBytes }));
+  } catch (e) {
+    // Keep the HTTP status (404 = no such book) for the caller.
+    if (e instanceof UpstreamHttpError) throw e;
+    throw new Error(`Failed to fetch config.js: ${e instanceof Error ? e.message : e}`);
   }
-
-  const [configResult, title] = await Promise.all([
-    boundedFetch(configUrl, {
-      headers: {
-        "user-agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-      },
-      cache: "no-store",
-      maxBytes: LIMITS.configMaxBytes,
-    }),
-    fetchBookTitle(baseUrl),
-  ]);
-
-  const { response: res, body } = configResult;
-  if (!res.ok) {
-    throw new Error(`Failed to fetch config.js: HTTP ${res.status}`);
-  }
-  const configSrc = new TextDecoder("utf-8").decode(body);
-  const htmlConfig = extractHtmlConfig(configSrc);
+  const htmlConfig = extractHtmlConfig(new TextDecoder("utf-8").decode(body));
 
   let bookConfig: BookConfig = {};
   if (typeof htmlConfig.bookConfig === "string" && htmlConfig.bookConfig.length > 0) {
     const decoded = await deString(htmlConfig.bookConfig);
     bookConfig = parseTrailingJson<BookConfig>(decoded, "}") ?? {};
   }
+  return { htmlConfig, bookConfig };
+}
+
+/**
+ * Search-index URL announced by the book's config (it is not always at the
+ * default path). Null when the book has none we may fetch.
+ */
+export async function fetchSearchTextUrl(baseUrl: string): Promise<string | null> {
+  const { bookConfig } = await fetchConfig(baseUrl);
+  return searchTextUrlFor(baseUrl, bookConfig.searchTextJS);
+}
+
+/**
+ * Fetches and decrypts the book metadata, returning the ordered list of pages.
+ */
+export async function fetchBookPages(inputUrl: string): Promise<FlipBook> {
+  const { baseUrl, bookId } = normalizeBookUrl(inputUrl);
+
+  const [{ htmlConfig, bookConfig }, title] = await Promise.all([
+    fetchConfig(baseUrl),
+    // The title is cosmetic: a scan still works without it.
+    fetchBookTitle(baseUrl).catch(() => null),
+  ]);
 
   let rawPages: RawPage[] | null = null;
   const fp = htmlConfig.fliphtml5_pages;
@@ -407,7 +414,7 @@ export async function fetchBookPages(inputUrl: string): Promise<FlipBook> {
 
   const slug = slugify(title, bookId);
 
-  const searchTextUrl = searchTextUrlFor(baseUrl, bookConfig.searchTextJS) ?? undefined;
+  const searchTextUrl = searchTextUrlFor(baseUrl, bookConfig.searchTextJS);
 
   return { baseUrl, bookId, title, slug, totalPageCount, pages, searchTextUrl };
 }
@@ -426,19 +433,18 @@ export function searchTextUrlFor(baseUrl: string, rel?: unknown): string | null 
 
 /**
  * Raw page text from the book's search index, one entry per page.
- * Returns null when the book has no (usable) search index.
+ * Returns null when the book has no (usable) search index; throws on
+ * transient failures (network, 5xx) so the caller can retry later.
  */
 export async function fetchSearchText(url: string): Promise<string[] | null> {
   if (!isAllowedUpstream(url)) return null;
-  const { response, body } = await boundedFetch(url, {
-    headers: {
-      "user-agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-    },
-    cache: "no-store",
-    maxBytes: LIMITS.searchTextMaxBytes,
-  });
-  if (!response.ok) return null;
+  let body: Uint8Array;
+  try {
+    ({ body } = await fetchUpstream(url, { maxBytes: LIMITS.searchTextMaxBytes }));
+  } catch (e) {
+    if (e instanceof UpstreamHttpError && e.status >= 400 && e.status < 500) return null;
+    throw e;
+  }
   const pages = parseSearchText(new TextDecoder("utf-8").decode(body));
   if (!pages || pages.length === 0 || pages.length > LIMITS.maxPages) return null;
   return pages.some((p) => p.trim().length > 0) ? pages : null;

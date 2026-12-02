@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored FlipHTML5 decoder (Emscripten output), not our code.
+    "src/lib/fliphtml5/deString.js",
   ]),
 ]);
 

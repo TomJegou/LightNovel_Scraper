@@ -31,11 +31,13 @@ CREATE TABLE IF NOT EXISTS books (
   last_scanned_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Per-user library: which books each user has added. The `books` row and
--- its disk cache are shared; they are dropped when the last link goes.
+-- Per-user layer on the shared catalogue (see v5 below). Originally the
+-- per-user library; now only custom title, folder and hidden flag.
 CREATE TABLE IF NOT EXISTS user_books (
   user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   book_id  INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  -- Unused since v5 (books.first_seen_at is the "date added"); kept so the
+  -- data survives if the library goes per-user again.
   added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, book_id)
 );
@@ -86,3 +88,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_folders_name
 ALTER TABLE user_books ADD COLUMN IF NOT EXISTS custom_title TEXT;
 ALTER TABLE user_books ADD COLUMN IF NOT EXISTS folder_id INTEGER
   REFERENCES folders(id) ON DELETE SET NULL;
+
+-- v5: shared library. Every book in `books` is visible to every user;
+-- `user_books` is now an optional per-user layer (custom title, folder,
+-- hidden). Hiding a book only removes it from that user's view.
+ALTER TABLE user_books ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;

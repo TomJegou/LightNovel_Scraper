@@ -5,12 +5,12 @@ import { useEffect, useState } from "react";
 
 import { BookOpen, LogOut } from "lucide-react";
 
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
-
-import { ThemeToggle } from "./ThemeToggle";
+import { apiFetch } from "@/lib/api-client";
 
 async function logout() {
-  await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  await apiFetch("/api/auth/logout", { method: "POST", redirectOn401: false }).catch(() => {});
   window.location.replace("/login");
 }
 
@@ -18,9 +18,8 @@ export function AppHeader() {
   const [username, setUsername] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/auth/me", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { username: string } | null) => setUsername(d?.username ?? null))
+    apiFetch<{ username: string }>("/api/auth/me")
+      .then((d) => setUsername(d.username))
       .catch(() => {});
   }, []);
 

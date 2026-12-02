@@ -35,7 +35,7 @@ README.md
 
 scripts
 
-# Local SQLite data (dev) - must never be baked into the image.
+# Local page cache (dev) - must never be baked into the image.
 data
 
 # Tests and their fixtures are not needed in the image.

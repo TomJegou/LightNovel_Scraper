@@ -3,7 +3,7 @@ import "server-only";
 import crypto from "node:crypto";
 
 import { getBookTextPages } from "@/lib/book-text";
-import { getPool, query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import { cleanPageText } from "@/lib/fliphtml5/text";
 
 /**
@@ -36,19 +36,18 @@ export function fingerprintFromPages(pages: string[]): string | null {
 /**
  * Compute and store the fingerprint of a book whose text is already stored
  * (text_status 'ok'). Returns the fingerprint, or null if there is none.
+ * A book with too little text stores '' so it is not computed again.
  */
-export async function ensureFingerprint(bookId: number): Promise<string | null> {
+async function ensureFingerprint(bookId: number): Promise<string | null> {
   const [row] = await query<{ fingerprint: string | null; text_status: string | null }>(
     `SELECT fingerprint, text_status FROM books WHERE id = $1`,
     [bookId],
   );
   if (!row) return null;
-  if (row.fingerprint) return row.fingerprint;
+  if (row.fingerprint !== null) return row.fingerprint || null;
   if (row.text_status !== "ok") return null;
   const fingerprint = fingerprintFromPages(await getBookTextPages(bookId));
-  if (fingerprint) {
-    await query(`UPDATE books SET fingerprint = $2 WHERE id = $1`, [bookId, fingerprint]);
-  }
+  await query(`UPDATE books SET fingerprint = $2 WHERE id = $1`, [bookId, fingerprint ?? ""]);
   return fingerprint;
 }
 
@@ -79,19 +78,17 @@ export async function findDuplicateOf(bookId: number): Promise<number | null> {
 }
 
 /**
- * Fold book `dupId` into `keepId`: every user of the duplicate gets the
- * kept book instead (their folder and custom title come along unless they
- * already had it), reading progress keeps the most recent position, then
- * the duplicate row is deleted (its text goes with it, by cascade).
+ * Fold book `dupId` into `keepId`: each user's layer on the duplicate
+ * (folder, custom title, hidden flag) moves to the kept book unless they
+ * already had one there, reading progress keeps the most recent position,
+ * then the duplicate row is deleted (its text goes with it, by cascade).
  * The caller removes the duplicate's disk cache.
  */
 export async function mergeBookInto(dupId: number, keepId: number): Promise<void> {
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
+  await withTransaction(async (client) => {
     await client.query(
-      `INSERT INTO user_books (user_id, book_id, added_at, custom_title, folder_id)
-       SELECT user_id, $2, added_at, custom_title, folder_id
+      `INSERT INTO user_books (user_id, book_id, custom_title, folder_id, hidden)
+       SELECT user_id, $2, custom_title, folder_id, hidden
        FROM user_books WHERE book_id = $1
        ON CONFLICT (user_id, book_id) DO NOTHING`,
       [dupId, keepId],
@@ -107,11 +104,5 @@ export async function mergeBookInto(dupId: number, keepId: number): Promise<void
       [dupId, keepId],
     );
     await client.query(`DELETE FROM books WHERE id = $1`, [dupId]);
-    await client.query("COMMIT");
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw e;
-  } finally {
-    client.release();
-  }
+  });
 }

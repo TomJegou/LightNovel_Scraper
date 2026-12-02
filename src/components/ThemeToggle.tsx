@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import type { ThemePref } from "./theme";
+import type { ThemePref } from "@/components/theme";
 
 const ORDER: ThemePref[] = ["system", "light", "dark"];
 const LABEL: Record<ThemePref, string> = {

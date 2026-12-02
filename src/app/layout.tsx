@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter, Literata } from "next/font/google";
 import "./globals.css";
 
-import { ThemeProvider } from "@/components/theme-provider";
+import { ThemeProvider } from "@/components/ThemeProvider";
 import { THEME_STORAGE_KEY } from "@/components/theme";
 import { cn } from "@/lib/utils";
 
@@ -50,7 +50,7 @@ export default function RootLayout({
           defaultTheme="system"
           enableSystem
           disableTransitionOnChange
-          // Same key as before the move to next-themes: saved choices survive.
+          // localStorage key of the saved choice (ln.theme, see README).
           storageKey={THEME_STORAGE_KEY}
         >
           {children}

@@ -22,8 +22,8 @@ COPY . .
 RUN npm run build
 
 # ---------- runtime ----------
-# Minimal runtime image: only the standalone server, static assets,
-# public/ and the WASM decoder (loaded at runtime via fs.readFileSync).
+# Minimal runtime image: only the standalone server, static assets and the
+# admin CLI with the schema.
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
@@ -41,7 +41,6 @@ RUN groupadd --system --gid 999 nodejs \
 # src/lib/fliphtml5/deString.js which is read via fs.readFileSync at runtime.
 COPY --from=build --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=build --chown=nextjs:nodejs /app/.next/static ./.next/static
-COPY --from=build --chown=nextjs:nodejs /app/public ./public
 # Admin CLI (migrations + user management). Uses pg from the standalone
 # node_modules (traced because the app imports it).
 COPY --from=build --chown=nextjs:nodejs /app/bin ./bin
