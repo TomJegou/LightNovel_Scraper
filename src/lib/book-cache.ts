@@ -4,17 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { FlipBook, FlipPage } from "@/lib/fliphtml5";
-import {
-  boundedFetch,
-  isAllowedUpstream,
-  LIMITS,
-} from "@/lib/security";
-
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
+import { fetchUpstream, LIMITS } from "@/lib/security";
 
 /** Page label as returned by FlipHTML5 (e.g. "0001"). */
-const PAGE_LABEL_RE = /^[0-9]{1,6}$/;
+export const PAGE_LABEL_RE = /^[0-9]{1,6}$/;
 
 export type CacheKind = "large" | "thumb" | "overlay";
 
@@ -31,7 +24,7 @@ function resolveCacheRoot(): string {
   return path.join(process.cwd(), "data", "book-cache");
 }
 
-export function cacheDirForBook(libraryId: number): string {
+function cacheDirForBook(libraryId: number): string {
   return path.join(resolveCacheRoot(), String(libraryId));
 }
 
@@ -41,6 +34,22 @@ function subdir(libraryId: number, kind: CacheKind): string {
 
 function completeMarkerPath(libraryId: number): string {
   return path.join(cacheDirForBook(libraryId), ".complete");
+}
+
+function pathFor(libraryId: number, label: string, kind: CacheKind): string {
+  return path.join(subdir(libraryId, kind), `${label}.${EXT[kind]}`);
+}
+
+/** Write via a temp file + rename so readers never see a partial file. */
+async function writeFileAtomic(filePath: string, data: Uint8Array | string): Promise<void> {
+  const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  await fs.promises.writeFile(tmp, data);
+  await fs.promises.rename(tmp, filePath);
+}
+
+/** Files a complete mirror holds: large + thumb per page, plus each overlay. */
+export function expectedAssetCount(pages: FlipPage[]): number {
+  return pages.length * 2 + pages.filter((p) => p.overlayUrl).length;
 }
 
 /**
@@ -89,28 +98,10 @@ function isCacheComplete(
   }
 }
 
-async function downloadBytes(urlStr: string): Promise<Uint8Array> {
-  const url = isAllowedUpstream(urlStr);
-  if (!url) {
-    throw new Error("Asset URL not on allowlist");
-  }
-  const { response, body } = await boundedFetch(urlStr, {
-    headers: {
-      "user-agent": USER_AGENT,
-      referer: `${url.protocol}//${url.host}/`,
-    },
-    cache: "no-store",
-    maxBytes: LIMITS.imageMaxBytes,
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  return body;
-}
-
 type WorkUnit = { kind: CacheKind; page: FlipPage };
 
-async function runWithConcurrency<T>(
+/** Run `worker` over `items` with at most `limit` calls in flight. */
+export async function runWithConcurrency<T>(
   items: T[],
   limit: number,
   worker: (item: T) => Promise<void>,
@@ -202,9 +193,8 @@ export function tryFlipBookFromDiskCache(
   for (let i = 0; i < labels.length; i++) {
     const label = labels[i];
     if (label === undefined) return null;
-    const largeDisk = path.join(subdir(libraryId, "large"), `${label}.webp`);
-    const thumbDisk = path.join(subdir(libraryId, "thumb"), `${label}.webp`);
-    if (!fileExists(largeDisk) || !fileExists(thumbDisk)) return null;
+    if (!fileExists(pathFor(libraryId, label, "large"))) return null;
+    if (!fileExists(pathFor(libraryId, label, "thumb"))) return null;
 
     const largeUrl = new URL(`files/large/${label}.webp`, base).toString();
     const thumbUrl = new URL(`files/thumb/${label}.webp`, base).toString();
@@ -214,8 +204,7 @@ export function tryFlipBookFromDiskCache(
       largeUrl,
       thumbUrl,
     };
-    const overlayDisk = path.join(subdir(libraryId, "overlay"), `${label}.svg`);
-    if (fileExists(overlayDisk)) {
+    if (fileExists(pathFor(libraryId, label, "overlay"))) {
       page.overlayUrl = new URL(`files/overlay/${label}.svg`, base).toString();
     }
     pages.push(page);
@@ -237,9 +226,6 @@ function urlForKind(page: FlipPage, kind: CacheKind): string | null {
   return page.overlayUrl ?? null;
 }
 
-function filePathFor(libraryId: number, page: FlipPage, kind: CacheKind): string {
-  return path.join(subdir(libraryId, kind), `${page.pageNumber}.${EXT[kind]}`);
-}
 
 /**
  * Download every required asset (large + thumb for every page, plus overlay
@@ -255,8 +241,7 @@ export async function ensureBookPagesOnDisk(
     return { complete: false, saved: 0, errors: ["invalid library or empty pages"] };
   }
 
-  const expected =
-    pages.length * 2 + pages.filter((p) => p.overlayUrl).length;
+  const expected = expectedAssetCount(pages);
 
   if (isCacheComplete(libraryId, pages.length, expected)) {
     return { complete: true, saved: expected, errors: [] };
@@ -282,7 +267,7 @@ export async function ensureBookPagesOnDisk(
       ? ["large", "thumb", "overlay"]
       : ["large", "thumb"];
     for (const kind of kinds) {
-      if (fileExists(filePathFor(libraryId, page, kind))) {
+      if (fileExists(pathFor(libraryId, page.pageNumber, kind))) {
         alreadyOnDisk++;
       } else {
         work.push({ kind, page });
@@ -304,16 +289,13 @@ export async function ensureBookPagesOnDisk(
       return;
     }
     try {
-      const buf = await downloadBytes(url);
+      const { body: buf } = await fetchUpstream(url, { referer: true });
       totalBytes += buf.byteLength;
       if (totalBytes > LIMITS.totalDownloadMaxBytes) {
         aborted = true;
         throw new Error("Total download size limit reached");
       }
-      const filePath = filePathFor(libraryId, page, kind);
-      const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await fs.promises.writeFile(tmp, buf);
-      await fs.promises.rename(tmp, filePath);
+      await writeFileAtomic(pathFor(libraryId, page.pageNumber, kind), buf);
       saved++;
     } catch (e) {
       errors.push(`${label}: ${(e as Error).message}`);
@@ -326,11 +308,7 @@ export async function ensureBookPagesOnDisk(
 
   const complete = saved === expected && errors.length === 0;
   if (complete) {
-    await fs.promises.writeFile(
-      completeMarkerPath(libraryId),
-      `${pages.length}:${expected}`,
-      "utf8",
-    );
+    await writeFileAtomic(completeMarkerPath(libraryId), `${pages.length}:${expected}`);
   }
 
   return { complete, saved, errors };
@@ -353,9 +331,8 @@ export function readCachedPage(
 ): Buffer | null {
   if (!Number.isFinite(libraryId) || libraryId <= 0) return null;
   if (!PAGE_LABEL_RE.test(pageLabel)) return null;
-  const filePath = path.join(subdir(libraryId, kind), `${pageLabel}.${EXT[kind]}`);
   try {
-    return fs.readFileSync(filePath);
+    return fs.readFileSync(pathFor(libraryId, pageLabel, kind));
   } catch {
     return null;
   }

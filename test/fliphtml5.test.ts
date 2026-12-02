@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { buildPages, normalizeBookUrl, type BookConfig, type RawPage } from "@/lib/fliphtml5";
+import {
+  BookUrlError,
+  buildPages,
+  normalizeBookUrl,
+  type BookConfig,
+  type RawPage,
+} from "@/lib/fliphtml5";
 
 type Fixture = { source: string; bookConfig: BookConfig; rawPages: RawPage[] };
 const fixture = (name: string): Fixture =>
@@ -37,18 +43,22 @@ describe("normalizeBookUrl", () => {
   }
 
   const refused: Array<[string, RegExp]> = [
-    ["https://example.com/eogmc/laiw/", /Unsupported host/],
-    ["https://fliphtml5.com.evil.test/eogmc/laiw/", /Unsupported host/],
-    ["ftp://online.fliphtml5.com/eogmc/laiw/", /Unsupported host/],
+    ["https://example.com/eogmc/laiw/", /Not a FlipHTML5 link/],
+    ["https://fliphtml5.com.evil.test/eogmc/laiw/", /Not a FlipHTML5 link/],
+    ["ftp://online.fliphtml5.com/eogmc/laiw/", /Not a FlipHTML5 link/],
     ["https://online.fliphtml5.com/eogmc/", /does not look like a FlipHTML5 book/],
     ["https://fliphtml5.com/bookcase/abcde/", /bookcase/],
     ["https://fliphtml5.com/explore/manga/", /bookcase/],
     ["https://online.fliphtml5.com/eog mc/laiw/", /unexpected characters/],
-    ["not a url at all", /Invalid URL|Unsupported host/],
+    ["not a url at all", /not a valid URL|Not a FlipHTML5 link/],
   ];
   for (const [input, error] of refused) {
     it(`refuses ${input}`, () => {
-      assert.throws(() => normalizeBookUrl(input), error);
+      // BookUrlError: the API answers 400 with this message.
+      assert.throws(
+        () => normalizeBookUrl(input),
+        (e: unknown) => e instanceof BookUrlError && error.test(e.message),
+      );
     });
   }
 });

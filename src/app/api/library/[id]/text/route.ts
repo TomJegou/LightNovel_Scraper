@@ -1,10 +1,10 @@
 import { NextRequest } from "next/server";
 
-import { requireUser } from "@/lib/auth";
 import { ensureBookText, getBookTextPages } from "@/lib/book-text";
 import { cleanPageText } from "@/lib/fliphtml5/text";
 import { getBook } from "@/lib/library";
-import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
+import { authorize, jsonError, parseId } from "@/lib/http";
+import { sanitizeError } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,18 +18,15 @@ type Params = { params: Promise<{ id: string }> };
  * Cleaning runs on read so heuristics can improve without re-fetching.
  */
 export async function GET(req: NextRequest, { params }: Params) {
-  const rl = rateLimit(req, "book-text", 60, 60_000);
-  if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
-  const user = await requireUser(req);
+  const user = await authorize(req, "book-text", 60);
   if (user instanceof Response) return user;
 
-  const { id: rawId } = await params;
-  const id = /^\d{1,9}$/.test(rawId) ? Number(rawId) : 0;
-  if (id <= 0) return Response.json({ error: "Invalid id" }, { status: 400 });
+  const id = parseId((await params).id);
+  if (id === null) return jsonError("Invalid id", 400);
 
   try {
     const entry = await getBook(id, user.id);
-    if (!entry) return Response.json({ error: "Not found" }, { status: 404 });
+    if (!entry) return jsonError("Not found", 404);
 
     const status = await ensureBookText(id, entry.baseUrl);
     if (status === "none") return Response.json({ status, pages: [] });
@@ -40,9 +37,6 @@ export async function GET(req: NextRequest, { params }: Params) {
       pages: raw.map((t, i) => ({ page: i + 1, paragraphs: cleanPageText(t) })),
     });
   } catch (e) {
-    return Response.json(
-      { error: sanitizeError(e, "Failed to load book text") },
-      { status: 502 },
-    );
+    return jsonError(sanitizeError(e, "Failed to load book text"), 502);
   }
 }

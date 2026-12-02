@@ -20,46 +20,21 @@ import {
   TypeIcon,
 } from "lucide-react";
 
+import { ProgressBar } from "@/components/ProgressBar";
+import { Spinner } from "@/components/Spinner";
 import { TextReader } from "@/components/TextReader";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
+import { ApiError, apiFetch, errorText, readerHref } from "@/lib/api-client";
+import type { FlipBook as ScannedBook } from "@/lib/fliphtml5";
+import type { LibraryEntry } from "@/lib/library";
 import { cn } from "@/lib/utils";
 
-type FlipPage = {
-  index: number;
-  pageNumber: string;
-  largeUrl: string;
-  thumbUrl: string;
-  /**
-   * Optional SVG overlay drawn on top of `largeUrl` (e.g. the text layer
-   * for books where the webp is only the illustration). Served from the
-   * same origin as the webp so browser font/security rules apply.
-   */
-  overlayUrl?: string;
-};
-
-type FlipBook = {
-  baseUrl: string;
-  bookId: string;
-  title: string | null;
-  slug: string;
-  totalPageCount: number;
-  pages: FlipPage[];
+/** POST /api/pages answer (type-only imports: erased from the bundle). */
+type FlipBook = Omit<ScannedBook, "searchTextUrl"> & {
   libraryId: number | null;
   /** True when every cached asset (large, thumb, overlay if any) is on disk. */
   pagesCached?: boolean;
-};
-
-type LibraryEntry = {
-  id: number;
-  baseUrl: string;
-  bookId: string;
-  title: string | null;
-  slug: string;
-  totalPages: number;
-  firstSeenAt: number;
-  lastReadAt: number;
-  lastPage: number | null;
 };
 
 /** /api/pages answer when the scanned book was a copy of one already stored. */
@@ -162,20 +137,16 @@ export default function ReaderPage() {
         setStatus("bootstrapping");
         setError(null);
 
-        const libRes = await fetch(`/api/library/${id}`, { cache: "no-store" });
-        if (cancelled) return;
-        if (libRes.status === 401) {
-          window.location.replace("/login");
-          return;
+        let libEntry: LibraryEntry;
+        try {
+          libEntry = await apiFetch<LibraryEntry>(`/api/library/${id}`);
+        } catch (e) {
+          if (!cancelled && e instanceof ApiError && e.status === 404) {
+            router.replace("/?error=not-found");
+            return;
+          }
+          throw e;
         }
-        if (libRes.status === 404) {
-          router.replace("/?error=not-found");
-          return;
-        }
-        if (!libRes.ok) {
-          throw new Error(`Library lookup failed (HTTP ${libRes.status})`);
-        }
-        const libEntry = (await libRes.json()) as LibraryEntry;
         if (cancelled) return;
 
         setEntry(libEntry);
@@ -185,10 +156,7 @@ export default function ReaderPage() {
             typeof window === "undefined"
               ? null
               : new URL(window.location.href).searchParams.get("p");
-          const qs = p ? `?p=${encodeURIComponent(p)}` : "";
-          router.replace(
-            `/read/${libEntry.id}/${encodeURIComponent(libEntry.slug)}${qs}`,
-          );
+          router.replace(readerHref(libEntry.id, libEntry.slug, p ? parsePageParam(p) : null));
           return;
         }
 
@@ -198,43 +166,23 @@ export default function ReaderPage() {
           libEntry.lastPage > 1 &&
           !new URL(window.location.href).searchParams.has("p")
         ) {
-          router.replace(
-            `/read/${libEntry.id}/${encodeURIComponent(libEntry.slug)}?p=${libEntry.lastPage}`,
-          );
+          router.replace(readerHref(libEntry.id, libEntry.slug, libEntry.lastPage));
         }
 
         setStatus("scanning");
-        const pagesRes = await fetch("/api/pages", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            url: libEntry.baseUrl,
-            libraryId: libEntry.id,
-          }),
-        });
-        if (cancelled) return;
-        const pagesPayload = (await pagesRes.json()) as
-          | FlipBook
-          | { error: string }
-          | { duplicateOf: DuplicateOf };
-        if (!pagesRes.ok) {
-          throw new Error(
-            "error" in pagesPayload
-              ? pagesPayload.error
-              : `HTTP ${pagesRes.status}`,
-          );
-        }
+        const pagesPayload = await apiFetch<FlipBook | { duplicateOf: DuplicateOf }>(
+          "/api/pages",
+          { method: "POST", body: { url: libEntry.baseUrl, libraryId: libEntry.id } },
+        );
         if (cancelled) return;
         // Same book (same text) already stored under another address: the
         // server merged this copy into it, open that one instead.
         if ("duplicateOf" in pagesPayload) {
           const d = pagesPayload.duplicateOf;
-          router.replace(
-            `/read/${d.id}/${encodeURIComponent(d.slug)}?p=${d.lastPage ?? 1}&dup=1`,
-          );
+          router.replace(`${readerHref(d.id, d.slug, d.lastPage ?? 1)}&dup=1`);
           return;
         }
-        const fb = pagesPayload as FlipBook;
+        const fb = pagesPayload;
         if (new URL(window.location.href).searchParams.has("dup")) {
           setNotice("This book was already in your library: opened the copy you have.");
         }
@@ -242,7 +190,7 @@ export default function ReaderPage() {
         setStatus("ready");
       } catch (e) {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
+        setError(errorText(e));
         setStatus("ready");
       }
     })();
@@ -285,6 +233,11 @@ export default function ReaderPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (mode === "text" && e.key !== "Escape") return;
+      // Space on a focused control activates it; it must not turn the page.
+      const target = e.target instanceof Element ? e.target : null;
+      if (e.key === " " && target?.closest("button, a, input, textarea, select, [role=button]")) {
+        return;
+      }
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         goPrev();
@@ -317,32 +270,48 @@ export default function ReaderPage() {
         ? null
         : new URL(window.location.href).searchParams.get("p");
     if (currentParam === String(page)) return;
-    router.replace(
-      `/read/${entry.id}/${encodeURIComponent(entry.slug)}?p=${page}`,
-      { scroll: false },
-    );
+    router.replace(readerHref(entry.id, entry.slug, page), { scroll: false });
   }, [book, entry, currentIndex, router]);
 
-  // Debounced progress save to the server (per user, synced across devices).
+  // Progress save to the server (per user, synced across devices): debounced,
+  // and flushed when leaving the reader so the last page turn is not lost.
+  const pendingProgressRef = useRef<{ libId: number; page: number } | null>(null);
+  const flushProgress = useCallback(() => {
+    const pending = pendingProgressRef.current;
+    if (!pending) return;
+    pendingProgressRef.current = null;
+    void apiFetch(`/api/progress/${pending.libId}`, {
+      method: "PUT",
+      body: { page: pending.page },
+      keepalive: true,
+    })
+      .then(() => {
+        // Only a saved page is skipped next time; a failed save is retried.
+        lastSentPageRef.current = pending.page;
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (!book || !book.libraryId || !currentPage) return;
-    const libId = book.libraryId;
     const page = Number(currentPage.pageNumber);
     if (!Number.isFinite(page) || page < 1) return;
-    if (lastSentPageRef.current === page) return;
-
-    const handle = window.setTimeout(() => {
-      lastSentPageRef.current = page;
-      void fetch(`/api/progress/${libId}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ page }),
-        keepalive: true,
-      }).catch(() => {});
-    }, PROGRESS_DEBOUNCE_MS);
-
+    if (lastSentPageRef.current === page) {
+      pendingProgressRef.current = null;
+      return;
+    }
+    pendingProgressRef.current = { libId: book.libraryId, page };
+    const handle = window.setTimeout(flushProgress, PROGRESS_DEBOUNCE_MS);
     return () => window.clearTimeout(handle);
-  }, [book, currentPage]);
+  }, [book, currentPage, flushProgress]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushProgress);
+    return () => {
+      window.removeEventListener("pagehide", flushProgress);
+      flushProgress();
+    };
+  }, [flushProgress]);
 
   // Tab title: only update once we have a label (avoid clobbering SSR metadata).
   useLayoutEffect(() => {
@@ -374,9 +343,8 @@ export default function ReaderPage() {
         body: JSON.stringify({ url: book.baseUrl }),
       });
       if (!res.ok) {
-        const payload = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
+        // Error answers are JSON; the success answer is the ZIP itself.
+        const payload = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(payload.error ?? `HTTP ${res.status}`);
       }
       const blob = await res.blob();
@@ -389,7 +357,7 @@ export default function ReaderPage() {
       a.remove();
       URL.revokeObjectURL(href);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     } finally {
       setStatus("ready");
     }
@@ -457,7 +425,7 @@ export default function ReaderPage() {
               title={status === "downloading" ? "Packaging…" : "Download ZIP"}
             >
               {status === "downloading" ? (
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
+                <Spinner size="sm" />
               ) : (
                 <DownloadIcon />
               )}
@@ -465,9 +433,7 @@ export default function ReaderPage() {
           )}
           <ThemeToggle />
         </div>
-        <div className="h-0.5 w-full bg-border">
-          <div className="h-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
-        </div>
+        <ProgressBar value={pct} className="h-0.5" />
         {error && book && (
           <div role="alert" className="border-t border-destructive/30 bg-destructive-soft px-4 py-2 text-xs text-destructive">
             {error}
@@ -487,7 +453,8 @@ export default function ReaderPage() {
       </header>
 
       {/* Page: tap the left/right third to turn pages */}
-      {mode === "text" && book && !error ? (
+      {/* An error with a loaded book (e.g. a failed ZIP) is shown in the header. */}
+      {mode === "text" && book ? (
         <main className="flex-1">
           <TextReader
             bookId={book.libraryId ?? id}
@@ -510,7 +477,7 @@ export default function ReaderPage() {
           </div>
         ) : loading || !book ? (
           <div className="flex flex-col items-center gap-3 text-center text-sm text-muted-foreground">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-strong border-t-primary" />
+            <Spinner />
             <span>
               {status === "bootstrapping"
                 ? "Loading book…"
@@ -543,11 +510,13 @@ export default function ReaderPage() {
                 />
               )}
             </div>
+            {/* Tap zones for touch and mouse; keyboard and screen readers use the bottom bar. */}
             <button
               type="button"
               onClick={goPrev}
               disabled={!hasPrev}
-              aria-label="Previous page"
+              tabIndex={-1}
+              aria-hidden
               className="group absolute inset-y-0 left-0 flex w-1/3 items-center justify-start pl-2 disabled:pointer-events-none md:pl-4"
             >
               <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">
@@ -558,7 +527,8 @@ export default function ReaderPage() {
               type="button"
               onClick={goNext}
               disabled={!hasNext}
-              aria-label="Next page"
+              tabIndex={-1}
+              aria-hidden
               className="group absolute inset-y-0 right-0 flex w-1/3 items-center justify-end pr-2 disabled:pointer-events-none md:pr-4"
             >
               <span className="hidden h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground opacity-0 shadow-card transition-opacity group-hover:opacity-100 md:flex">

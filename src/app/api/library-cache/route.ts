@@ -1,18 +1,11 @@
 import { NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
-import { readCachedPage, type CacheKind } from "@/lib/book-cache";
+import { PAGE_LABEL_RE, readCachedPage, type CacheKind } from "@/lib/book-cache";
+import { authorize, parseId } from "@/lib/http";
 import { getBook } from "@/lib/library";
-import {
-  pickSafeImageType,
-  rateLimit,
-  sanitizeError,
-  tooManyRequests,
-} from "@/lib/security";
+import { sanitizeError } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const PAGE_LABEL_RE = /^[0-9]{1,6}$/;
 
 function parseKind(raw: string | null): CacheKind | null {
   if (raw === "large" || raw === "thumb" || raw === "overlay") return raw;
@@ -24,7 +17,8 @@ function parseKind(raw: string | null): CacheKind | null {
  * Strip the obvious active-content footguns from an SVG before we serve it
  * as `image/svg+xml` from our own origin. FlipHTML5 overlays only contain
  * `<defs>`, `<text>`, `<tspan>`, `<g>`, `<path>`, `<clipPath>` + embedded
- * base64 font data, so we can be strict here.
+ * base64 font data. This is a best-effort denylist; the real protection is
+ * the restrictive Content-Security-Policy sent with the overlay.
  */
 function sanitizeSvg(svg: string): string {
   return svg
@@ -37,20 +31,14 @@ function sanitizeSvg(svg: string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const rl = rateLimit(req, "library-cache", 600, 60_000);
-  if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
-  const user = await requireUser(req);
+  const user = await authorize(req, "library-cache", 600);
   if (user instanceof Response) return user;
 
-  const idRaw = req.nextUrl.searchParams.get("id");
+  const libraryId = parseId(req.nextUrl.searchParams.get("id"));
   const page = req.nextUrl.searchParams.get("page");
   const kind = parseKind(req.nextUrl.searchParams.get("kind"));
 
-  if (!idRaw || !/^\d+$/.test(idRaw)) {
-    return new Response("Invalid id", { status: 400 });
-  }
-  const libraryId = Number(idRaw);
-  if (!Number.isInteger(libraryId) || libraryId <= 0) {
+  if (libraryId === null) {
     return new Response("Invalid id", { status: 400 });
   }
   if (!page || !PAGE_LABEL_RE.test(page)) {
@@ -86,25 +74,21 @@ export async function GET(req: NextRequest) {
           "content-type": "image/svg+xml; charset=utf-8",
           "content-disposition": "inline",
           "x-content-type-options": "nosniff",
-          "cache-control": "public, max-age=86400, immutable",
+          "cache-control": "private, max-age=86400, immutable",
           "content-security-policy":
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:",
         },
       });
     }
 
-    const payload = buf.buffer.slice(
-      buf.byteOffset,
-      buf.byteOffset + buf.byteLength,
-    ) as ArrayBuffer;
-
-    return new Response(payload, {
+    return new Response(new Uint8Array(buf), {
       status: 200,
       headers: {
-        "content-type": pickSafeImageType("image/webp"),
+        "content-type": "image/webp",
         "content-disposition": "inline",
         "x-content-type-options": "nosniff",
-        "cache-control": "public, max-age=86400, immutable",
+        // private: the response sits behind authentication.
+        "cache-control": "private, max-age=86400, immutable",
       },
     });
   } catch (e) {

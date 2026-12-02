@@ -1,38 +1,36 @@
 import { NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
 import { ensureBookText } from "@/lib/book-text";
 import {
   ensureBookPagesOnDisk,
+  expectedAssetCount,
   removeBookCache,
   tryFlipBookFromDiskCache,
 } from "@/lib/book-cache";
 import { findDuplicateOf, mergeBookInto } from "@/lib/dedupe";
 import { fetchBookPages, normalizeBookUrl } from "@/lib/fliphtml5";
 import { getBook, upsertBook } from "@/lib/library";
-import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
+import {
+  authorize,
+  jsonError,
+  parseId,
+  readBookUrl,
+  readJsonObject,
+  upstreamErrorResponse,
+} from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-/** First full scrape also mirrors all large + thumb images to disk. */
+/** First full scrape also mirrors every page asset (large, thumb, overlay) to disk. */
 export const maxDuration = 600;
 
 export async function POST(req: NextRequest) {
-  const rl = rateLimit(req, "pages", 20, 60_000);
-  if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
-  const user = await requireUser(req);
+  const user = await authorize(req, "pages", 20);
   if (user instanceof Response) return user;
 
-  let body: { url?: string; libraryId?: number };
-  try {
-    body = (await req.json()) as { url?: string; libraryId?: number };
-  } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  const url = body?.url;
-  if (!url || typeof url !== "string" || url.length > 1024) {
-    return Response.json({ error: "Missing or invalid 'url' field" }, { status: 400 });
-  }
+  const body = await readJsonObject(req);
+  if (body instanceof Response) return body;
+  const url = readBookUrl(body);
+  if (!url) return jsonError("Missing or invalid 'url' field", 400);
 
   try {
     const book = await fetchBookPages(url);
@@ -58,7 +56,7 @@ export async function POST(req: NextRequest) {
     // book already stored under another FlipHTML5 address.
     if (libraryId !== null) {
       try {
-        await ensureBookText(libraryId, book.baseUrl, book.searchTextUrl);
+        await ensureBookText(libraryId, book.baseUrl, book.searchTextUrl ?? null);
       } catch (err) {
         console.warn("book-text failed:", err);
       }
@@ -92,9 +90,7 @@ export async function POST(req: NextRequest) {
 
     let pagesCached = false;
     if (libraryId !== null && book.pages.length > 0) {
-      const expectedAssets =
-        book.pages.length * 2 +
-        book.pages.filter((p) => p.overlayUrl).length;
+      const expectedAssets = expectedAssetCount(book.pages);
       try {
         const { complete, saved, errors } = await ensureBookPagesOnDisk(
           libraryId,
@@ -117,11 +113,7 @@ export async function POST(req: NextRequest) {
     return Response.json({ ...publicBook, libraryId, pagesCached });
   } catch (e) {
     const requestedId =
-      typeof body.libraryId === "number" &&
-      Number.isInteger(body.libraryId) &&
-      body.libraryId > 0
-        ? body.libraryId
-        : null;
+      typeof body.libraryId === "number" ? parseId(String(body.libraryId)) : null;
     if (requestedId !== null) {
       try {
         const entry = await getBook(requestedId, user.id);
@@ -147,9 +139,6 @@ export async function POST(req: NextRequest) {
         // Invalid URL shape or other fallback guard failures — surface original error.
       }
     }
-    return Response.json(
-      { error: sanitizeError(e, "Failed to fetch book metadata") },
-      { status: 400 },
-    );
+    return upstreamErrorResponse(e, "Failed to fetch book metadata");
   }
 }

@@ -1,84 +1,38 @@
 import JSZip from "jszip";
 import { NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
+import { runWithConcurrency } from "@/lib/book-cache";
 import { fetchBookPages } from "@/lib/fliphtml5";
 import {
-  boundedFetch,
-  isAllowedUpstream,
-  LIMITS,
-  rateLimit,
-  sanitizeError,
-  tooManyRequests,
-} from "@/lib/security";
+  authorize,
+  jsonError,
+  readBookUrl,
+  readJsonObject,
+  upstreamErrorResponse,
+} from "@/lib/http";
+import { fetchUpstream, LIMITS, sanitizeError } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 600;
 
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
-
 async function downloadAsset(assetUrl: string): Promise<Uint8Array> {
-  const url = isAllowedUpstream(assetUrl);
-  if (!url) {
-    throw new Error("Asset URL not on allowlist");
-  }
-  const { response, body } = await boundedFetch(assetUrl, {
-    headers: {
-      "user-agent": USER_AGENT,
-      referer: `${url.protocol}//${url.host}/`,
-    },
-    cache: "no-store",
-    maxBytes: LIMITS.imageMaxBytes,
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  return body;
-}
-
-async function runWithConcurrency<T>(
-  items: T[],
-  limit: number,
-  worker: (item: T, index: number) => Promise<void>,
-) {
-  let i = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (true) {
-      const current = i++;
-      if (current >= items.length) return;
-      await worker(items[current], current);
-    }
-  });
-  await Promise.all(runners);
+  return (await fetchUpstream(assetUrl, { referer: true })).body;
 }
 
 export async function POST(req: NextRequest) {
-  const rl = rateLimit(req, "download", 4, 60_000);
-  if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
-  const user = await requireUser(req);
+  const user = await authorize(req, "download", 4);
   if (user instanceof Response) return user;
 
-  let body: { url?: string };
-  try {
-    body = (await req.json()) as { url?: string };
-  } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  const bookUrl = body?.url;
-  if (!bookUrl || typeof bookUrl !== "string" || bookUrl.length > 1024) {
-    return Response.json({ error: "Missing or invalid 'url' field" }, { status: 400 });
-  }
+  const body = await readJsonObject(req);
+  if (body instanceof Response) return body;
+  const bookUrl = readBookUrl(body);
+  if (!bookUrl) return jsonError("Missing or invalid 'url' field", 400);
 
   let book;
   try {
     book = await fetchBookPages(bookUrl);
   } catch (e) {
-    return Response.json(
-      { error: sanitizeError(e, "Failed to fetch book metadata") },
-      { status: 400 },
-    );
+    return upstreamErrorResponse(e, "Failed to fetch book metadata");
   }
 
   const zip = new JSZip();
@@ -107,15 +61,12 @@ export async function POST(req: NextRequest) {
         zip.file(`${page.pageNumber}.svg`, svg);
       }
     } catch (e) {
-      failures.push(`${page.pageNumber}: ${(e as Error).message}`);
+      failures.push(`${page.pageNumber}: ${sanitizeError(e, "download failed")}`);
     }
   });
 
   if (aborted) {
-    return Response.json(
-      { error: "Aggregate download exceeded the size limit" },
-      { status: 413 },
-    );
+    return jsonError("Aggregate download exceeded the size limit", 413);
   }
 
   if (failures.length) {

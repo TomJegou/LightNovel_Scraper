@@ -40,16 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# reverse-engineering / local scratch files
-/scripts/
-*.raw.txt
-config.js.raw*
-config-print.txt
-pages.json
-
-# local SQLite data (dev)
+# local page cache (dev, BOOK_CACHE_DIR default)
 /data/
-*.db
-*.db-wal
-*.db-shm
 !.env.example

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getPool, query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 
 export type Folder = {
   id: number;
@@ -9,9 +9,9 @@ export type Folder = {
   parentId: number | null;
 };
 
-export const MAX_FOLDER_NAME = 100;
+const MAX_FOLDER_NAME = 100;
 /** Deepest allowed nesting (root folder = depth 1). */
-export const MAX_FOLDER_DEPTH = 8;
+const MAX_FOLDER_DEPTH = 8;
 
 export class FolderError extends Error {
   constructor(
@@ -150,17 +150,12 @@ export async function updateFolder(
  * " (2)" suffix.
  */
 export async function deleteFolder(userId: number, folderId: number): Promise<boolean> {
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
+  return withTransaction(async (client) => {
     const { rows } = await client.query<{ parent_id: number | null }>(
       `SELECT parent_id FROM folders WHERE id = $1 AND user_id = $2 FOR UPDATE`,
       [folderId, userId],
     );
-    if (rows.length === 0) {
-      await client.query("ROLLBACK");
-      return false;
-    }
+    if (rows.length === 0) return false;
     const parentId = rows[0].parent_id;
     await client.query(
       `UPDATE user_books SET folder_id = $3 WHERE user_id = $1 AND folder_id = $2`,
@@ -190,12 +185,6 @@ export async function deleteFolder(userId: number, folderId: number): Promise<bo
       }
     }
     await client.query(`DELETE FROM folders WHERE id = $1`, [folderId]);
-    await client.query("COMMIT");
     return true;
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw e;
-  } finally {
-    client.release();
-  }
+  });
 }

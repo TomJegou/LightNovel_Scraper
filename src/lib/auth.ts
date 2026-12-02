@@ -18,7 +18,7 @@ const scrypt = promisify(crypto.scrypt) as (
 export type User = { id: number; username: string };
 
 /** Format written by bin/admin.mjs: scrypt$N$r$p$saltB64$hashB64 */
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const parts = stored.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") return false;
   const [, n, r, p, saltB64, hashB64] = parts;

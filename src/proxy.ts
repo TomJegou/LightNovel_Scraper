@@ -10,7 +10,7 @@ export function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
   const hasSession = Boolean(req.cookies.get(SESSION_COOKIE)?.value);
 
-  if (pathname === "/login" || pathname.startsWith("/api/auth/login")) {
+  if (pathname === "/login" || pathname === "/api/auth/login") {
     return NextResponse.next();
   }
   if (hasSession) return NextResponse.next();

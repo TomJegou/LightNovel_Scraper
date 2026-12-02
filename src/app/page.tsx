@@ -1,30 +1,36 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ArrowDownWideNarrowIcon,
   ChevronRightIcon,
-  FolderIcon,
-  FolderInputIcon,
+  EyeIcon,
+  EyeOffIcon,
   FolderPlusIcon,
-  PencilIcon,
   PlusIcon,
   SearchIcon,
-  Trash2Icon,
 } from "lucide-react";
 
-import { ActionMenu } from "@/components/action-menu";
 import { AppHeader } from "@/components/AppHeader";
-import { BookCover } from "@/components/BookCover";
-import { FormDialog } from "@/components/form-dialog";
+import { ActionDialog } from "@/components/library/ActionDialog";
+import { BOOK_GRID, BookCard, BookGridSkeleton } from "@/components/library/BookCard";
+import { ContinueCard } from "@/components/library/ContinueCard";
+import type { DragItem } from "@/components/library/drag";
+import { Crumb, FolderCard } from "@/components/library/FolderCard";
+import {
+  SORTS,
+  titleOf,
+  type DialogState,
+  type Folder,
+  type LibraryEntry,
+  type SortKey,
+} from "@/components/library/model";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -32,91 +38,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
-
-type LibraryEntry = {
-  id: number;
-  baseUrl: string;
-  bookId: string;
-  /** Custom title if the user renamed it, else the original. */
-  title: string | null;
-  originalTitle: string | null;
-  slug: string;
-  totalPages: number;
-  folderId: number | null;
-  hasCover: boolean;
-  firstSeenAt: number;
-  lastReadAt: number;
-  lastPage: number | null;
-};
-
-type Folder = { id: number; name: string; parentId: number | null };
+import { apiFetch, errorText, readerHref } from "@/lib/api-client";
+import { byTitle, pathTo, subtreeIds } from "@/lib/folder-tree";
 
 type ResolveResponse = { id: number; slug: string; lastPage: number | null };
 
-type DialogState =
-  | { kind: "rename-book"; entry: LibraryEntry }
-  | { kind: "move-book"; entry: LibraryEntry }
-  | { kind: "remove-book"; entry: LibraryEntry }
-  | { kind: "new-folder" }
-  | { kind: "rename-folder"; folder: Folder }
-  | { kind: "move-folder"; folder: Folder }
-  | { kind: "delete-folder"; folder: Folder };
+const SORT_KEY = "ln.librarySort";
 
-function formatRelative(ms: number): string {
-  const diff = Date.now() - ms;
-  const mins = Math.round(diff / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins} min ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days} d ago`;
-  const months = Math.round(days / 30);
-  if (months < 12) return `${months} mo ago`;
-  return `${Math.round(months / 12)} y ago`;
-}
-
+/** `?error=<code>` set by the reader when it redirects here. */
 function errorMessageFromCode(code: string | null): string | null {
-  if (code === "not-found") return "That book is no longer in your library.";
+  if (code === "not-found") return "That book no longer exists.";
   if (code === "invalid-id") return "Invalid book reference.";
   return null;
-}
-
-const titleOf = (e: LibraryEntry) => e.title ?? e.bookId;
-const isRenamed = (e: LibraryEntry) => e.title !== e.originalTitle;
-
-// "Vol. 2" before "Vol. 10".
-const byTitle = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-const SORT_KEY = "ln.librarySort";
-const SORTS = {
-  read: { label: "Last read", compare: (a: LibraryEntry, b: LibraryEntry) => b.lastReadAt - a.lastReadAt },
-  added: { label: "Recently added", compare: (a: LibraryEntry, b: LibraryEntry) => b.firstSeenAt - a.firstSeenAt },
-  oldest: { label: "Oldest added", compare: (a: LibraryEntry, b: LibraryEntry) => a.firstSeenAt - b.firstSeenAt },
-  az: { label: "Title A–Z", compare: (a: LibraryEntry, b: LibraryEntry) => byTitle.compare(titleOf(a), titleOf(b)) },
-  za: { label: "Title Z–A", compare: (a: LibraryEntry, b: LibraryEntry) => byTitle.compare(titleOf(b), titleOf(a)) },
-} as const;
-type SortKey = keyof typeof SORTS;
-const readHref = (e: LibraryEntry) =>
-  `/read/${e.id}/${encodeURIComponent(e.slug)}?p=${e.lastPage ?? 1}`;
-const percent = (e: LibraryEntry) =>
-  e.lastPage && e.totalPages > 0
-    ? Math.min(100, Math.round((e.lastPage / e.totalPages) * 100))
-    : 0;
-
-/** Drag payload between cards and drop targets. */
-const DRAG_TYPE = "application/x-lightnovel";
-type DragItem = { type: "book" | "folder"; id: number };
-
-function readDrag(e: React.DragEvent): DragItem | null {
-  try {
-    const raw = e.dataTransfer.getData(DRAG_TYPE);
-    return raw ? (JSON.parse(raw) as DragItem) : null;
-  } catch {
-    return null;
-  }
 }
 
 function folderUrl(id: number | null): string {
@@ -133,558 +66,6 @@ function folderFromUrl(): number | null {
   return raw && Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/** Folder ids from the root down to `id` (inclusive). */
-function pathTo(id: number | null, byId: Map<number, Folder>): Folder[] {
-  const out: Folder[] = [];
-  const seen = new Set<number>();
-  let cur = id === null ? undefined : byId.get(id);
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    out.unshift(cur);
-    cur = cur.parentId === null ? undefined : byId.get(cur.parentId);
-  }
-  return out;
-}
-
-/** `id` and every folder below it. */
-function subtreeIds(id: number, folders: Folder[]): Set<number> {
-  const out = new Set([id]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const f of folders) {
-      if (f.parentId !== null && out.has(f.parentId) && !out.has(f.id)) {
-        out.add(f.id);
-        grew = true;
-      }
-    }
-  }
-  return out;
-}
-
-/** Folders as an indented list (depth-first, natural name order). */
-function flattenTree(folders: Folder[]): { folder: Folder; depth: number }[] {
-  const children = new Map<number | null, Folder[]>();
-  for (const f of folders) {
-    const list = children.get(f.parentId) ?? [];
-    list.push(f);
-    children.set(f.parentId, list);
-  }
-  const out: { folder: Folder; depth: number }[] = [];
-  const walk = (parent: number | null, depth: number) => {
-    const list = (children.get(parent) ?? []).sort((a, b) => byTitle.compare(a.name, b.name));
-    for (const f of list) {
-      out.push({ folder: f, depth });
-      walk(f.id, depth + 1);
-    }
-  };
-  walk(null, 0);
-  return out;
-}
-
-function ProgressBar({ value, className }: { value: number; className?: string }) {
-  return (
-    <div className={cn("h-1 w-full overflow-hidden rounded-full bg-border", className)}>
-      <div className="h-full rounded-full bg-primary" style={{ width: `${value}%` }} />
-    </div>
-  );
-}
-
-function ContinueCard({ entry }: { entry: LibraryEntry }) {
-  const pct = percent(entry);
-  return (
-    <Link
-      href={readHref(entry)}
-      className="group flex gap-4 rounded-2xl border border-border bg-card p-3 shadow-card transition-colors hover:border-border-strong sm:p-4"
-    >
-      <BookCover
-        id={entry.id}
-        title={titleOf(entry)}
-        hasCover={entry.hasCover}
-        className="w-20 shrink-0 rounded-lg sm:w-24"
-      />
-      <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-primary">
-          Continue reading
-        </p>
-        <h2 className="line-clamp-2 text-base font-semibold leading-snug sm:text-lg">
-          {titleOf(entry)}
-        </h2>
-        <ProgressBar value={pct} className="max-w-xs" />
-        <p className="text-xs text-muted-foreground">
-          Page {entry.lastPage} of {entry.totalPages || "?"} · {pct}% ·{" "}
-          {formatRelative(entry.lastReadAt)}
-        </p>
-      </div>
-    </Link>
-  );
-}
-
-/** Highlight while something is dragged over a drop target. */
-function useDropTarget(onDrop: (item: DragItem) => void) {
-  const [over, setOver] = useState(false);
-  return {
-    over,
-    props: {
-      onDragOver: (e: React.DragEvent) => {
-        if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        setOver(true);
-      },
-      onDragLeave: () => setOver(false),
-      onDrop: (e: React.DragEvent) => {
-        setOver(false);
-        const item = readDrag(e);
-        if (!item) return;
-        e.preventDefault();
-        onDrop(item);
-      },
-    },
-  };
-}
-
-function BookCard({
-  entry,
-  folderPath,
-  onAction,
-}: {
-  entry: LibraryEntry;
-  /** Shown under the title in search results. */
-  folderPath?: string | null;
-  onAction: (d: DialogState) => void;
-}) {
-  const pct = percent(entry);
-  return (
-    <div
-      className="group relative"
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ type: "book", id: entry.id }));
-        e.dataTransfer.effectAllowed = "move";
-      }}
-    >
-      <Link
-        href={readHref(entry)}
-        className="block rounded-xl"
-        aria-label={`Open ${titleOf(entry)}`}
-        draggable={false}
-      >
-        <div className="relative overflow-hidden rounded-xl border border-border shadow-card transition group-hover:-translate-y-0.5 group-hover:border-border-strong">
-          <BookCover id={entry.id} title={titleOf(entry)} hasCover={entry.hasCover} />
-          {pct > 0 && (
-            <div className="absolute inset-x-0 bottom-0 h-1 bg-black/30">
-              <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
-            </div>
-          )}
-        </div>
-        <h3 className="mt-2 line-clamp-2 text-sm font-medium leading-snug" title={
-          isRenamed(entry) ? `Original title: ${entry.originalTitle ?? entry.bookId}` : undefined
-        }>
-          {titleOf(entry)}
-        </h3>
-        <p className="mt-0.5 text-xs text-subtle">
-          {entry.lastPage
-            ? `p. ${entry.lastPage} / ${entry.totalPages || "?"}`
-            : entry.totalPages
-              ? `${entry.totalPages} pages · not started`
-              : "Not started"}
-        </p>
-        {folderPath && (
-          <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-subtle">
-            <FolderIcon size={11} className="shrink-0" />
-            {folderPath}
-          </p>
-        )}
-      </Link>
-      <ActionMenu
-        label={`Actions for ${titleOf(entry)}`}
-        className="absolute right-1.5 top-1.5 transition-opacity focus-within:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
-        items={[
-          {
-            label: "Rename",
-            icon: <PencilIcon size={14} />,
-            onSelect: () => onAction({ kind: "rename-book", entry }),
-          },
-          {
-            label: "Move to…",
-            icon: <FolderInputIcon size={14} />,
-            onSelect: () => onAction({ kind: "move-book", entry }),
-          },
-          {
-            label: "Remove",
-            icon: <Trash2Icon size={14} />,
-            danger: true,
-            onSelect: () => onAction({ kind: "remove-book", entry }),
-          },
-        ]}
-      />
-    </div>
-  );
-}
-
-function FolderCard({
-  folder,
-  books,
-  subfolders,
-  onOpen,
-  onDropItem,
-  onAction,
-}: {
-  folder: Folder;
-  books: number;
-  subfolders: number;
-  onOpen: (id: number) => void;
-  onDropItem: (item: DragItem, folderId: number) => void;
-  onAction: (d: DialogState) => void;
-}) {
-  const drop = useDropTarget((item) => onDropItem(item, folder.id));
-  const counts = [
-    books > 0 ? `${books} book${books > 1 ? "s" : ""}` : null,
-    subfolders > 0 ? `${subfolders} folder${subfolders > 1 ? "s" : ""}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <div
-      className="group relative"
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ type: "folder", id: folder.id }));
-        e.dataTransfer.effectAllowed = "move";
-      }}
-      {...drop.props}
-    >
-      <button
-        type="button"
-        onClick={() => onOpen(folder.id)}
-        className={cn(
-          "flex w-full items-center gap-3 rounded-xl border bg-card px-3 py-3 pr-11 text-left shadow-card transition-colors",
-          drop.over
-            ? "border-primary bg-accent"
-            : "border-border hover:border-border-strong",
-        )}
-      >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-primary">
-          <FolderIcon size={18} />
-        </span>
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium">{folder.name}</span>
-          <span className="block text-xs text-subtle">{counts || "Empty"}</span>
-        </span>
-      </button>
-      <ActionMenu
-        label={`Actions for folder ${folder.name}`}
-        className="absolute right-1.5 top-1/2 -translate-y-1/2 transition-opacity focus-within:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
-        items={[
-          {
-            label: "Rename",
-            icon: <PencilIcon size={14} />,
-            onSelect: () => onAction({ kind: "rename-folder", folder }),
-          },
-          {
-            label: "Move to…",
-            icon: <FolderInputIcon size={14} />,
-            onSelect: () => onAction({ kind: "move-folder", folder }),
-          },
-          {
-            label: "Delete",
-            icon: <Trash2Icon size={14} />,
-            danger: true,
-            onSelect: () => onAction({ kind: "delete-folder", folder }),
-          },
-        ]}
-      />
-    </div>
-  );
-}
-
-function Crumb({
-  label,
-  onClick,
-  onDropItem,
-  current,
-}: {
-  label: string;
-  onClick: () => void;
-  onDropItem: (item: DragItem) => void;
-  current?: boolean;
-}) {
-  const drop = useDropTarget(onDropItem);
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={current ? "page" : undefined}
-      className={cn(
-        "max-w-48 truncate rounded-md px-1.5 py-0.5 transition-colors",
-        current ? "font-semibold text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-        drop.over && "bg-accent text-primary",
-      )}
-      {...drop.props}
-    >
-      {label}
-    </button>
-  );
-}
-
-function SkeletonGrid() {
-  return (
-    <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-      {Array.from({ length: 5 }, (_, i) => (
-        <div key={i}>
-          <Skeleton className="aspect-2/3 rounded-xl" />
-          <Skeleton className="mt-2 h-3.5 w-4/5" />
-          <Skeleton className="mt-1.5 h-3 w-1/2" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Radio list of destinations: the root, then every folder, indented. */
-function FolderPicker({
-  folders,
-  value,
-  onChange,
-  exclude,
-}: {
-  folders: Folder[];
-  value: number | null;
-  onChange: (id: number | null) => void;
-  exclude?: Set<number>;
-}) {
-  const rows = flattenTree(folders);
-  // RadioGroup values are strings: "root" or the folder id.
-  const option = (id: number | null, label: string, depth: number, disabled: boolean) => {
-    const v = id === null ? "root" : String(id);
-    return (
-      <Label
-        key={v}
-        htmlFor={`dest-${v}`}
-        className={cn(
-          "cursor-pointer rounded-lg px-2 py-1.5 font-normal",
-          value === id ? "bg-accent text-accent-foreground" : "hover:bg-muted",
-          disabled && "pointer-events-none opacity-40",
-        )}
-        style={{ paddingLeft: `${0.5 + depth * 1.1}rem` }}
-      >
-        <RadioGroupItem id={`dest-${v}`} value={v} disabled={disabled} />
-        <FolderIcon size={14} className="shrink-0 text-subtle" />
-        <span className="truncate">{label}</span>
-      </Label>
-    );
-  };
-  return (
-    <RadioGroup
-      value={value === null ? "root" : String(value)}
-      onValueChange={(v) => onChange(v === "root" ? null : Number(v))}
-      aria-label="Destination folder"
-      className="max-h-72 gap-0.5 overflow-y-auto rounded-xl border border-border p-1"
-    >
-      {option(null, "Library (root)", 0, false)}
-      {rows.map(({ folder, depth }) =>
-        option(folder.id, folder.name, depth + 1, exclude?.has(folder.id) ?? false),
-      )}
-    </RadioGroup>
-  );
-}
-
-async function api(path: string, method: string, body?: unknown): Promise<void> {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (res.status === 401) {
-    window.location.replace("/login");
-    throw new Error("Signed out");
-  }
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(payload.error ?? `HTTP ${res.status}`);
-  }
-}
-
-function ActionDialog({
-  state,
-  folders,
-  currentFolder,
-  onDone,
-  onClose,
-}: {
-  state: DialogState;
-  folders: Folder[];
-  currentFolder: number | null;
-  onDone: () => void;
-  onClose: () => void;
-}) {
-  const initialText =
-    state.kind === "rename-book"
-      ? titleOf(state.entry)
-      : state.kind === "rename-folder"
-        ? state.folder.name
-        : "";
-  const initialTarget =
-    state.kind === "move-book"
-      ? state.entry.folderId
-      : state.kind === "move-folder"
-        ? state.folder.parentId
-        : null;
-  const [text, setText] = useState(initialText);
-  const [target, setTarget] = useState<number | null>(initialTarget);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      onDone();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
-  };
-
-  const common = { busy, error, onClose };
-
-  switch (state.kind) {
-    case "rename-book": {
-      const { entry } = state;
-      const original = entry.originalTitle ?? entry.bookId;
-      return (
-        <FormDialog
-          {...common}
-          title="Rename book"
-          submitLabel="Save"
-          onSubmit={() =>
-            run(() =>
-              api(`/api/library/${entry.id}`, "PATCH", {
-                // Same as the original (or blank) = no custom title.
-                title: text.trim() === original ? null : text,
-              }),
-            )
-          }
-        >
-          <Input
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={200}
-            aria-label="Title"
-          />
-          <p className="flex flex-wrap items-center gap-x-2 text-xs text-subtle">
-            <span className="truncate">Original: {original}</span>
-            {text !== original && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="h-auto px-0"
-                onClick={() => setText(original)}
-              >
-                Restore
-              </Button>
-            )}
-          </p>
-        </FormDialog>
-      );
-    }
-    case "remove-book":
-      return (
-        <FormDialog
-          {...common}
-          title="Remove from library?"
-          description={`“${titleOf(state.entry)}” and your reading position will be removed.`}
-          submitLabel="Remove"
-          danger
-          onSubmit={() => run(() => api(`/api/library/${state.entry.id}`, "DELETE"))}
-        />
-      );
-    case "move-book":
-      return (
-        <FormDialog
-          {...common}
-          title={`Move “${titleOf(state.entry)}”`}
-          submitLabel="Move"
-          onSubmit={() =>
-            run(() => api(`/api/library/${state.entry.id}`, "PATCH", { folderId: target }))
-          }
-        >
-          <FolderPicker folders={folders} value={target} onChange={setTarget} />
-        </FormDialog>
-      );
-    case "new-folder":
-      return (
-        <FormDialog
-          {...common}
-          title="New folder"
-          submitLabel="Create"
-          onSubmit={() =>
-            run(() => api("/api/folders", "POST", { name: text, parentId: currentFolder }))
-          }
-        >
-          <Input
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={100}
-            placeholder="Folder name"
-            aria-label="Folder name"
-          />
-        </FormDialog>
-      );
-    case "rename-folder":
-      return (
-        <FormDialog
-          {...common}
-          title="Rename folder"
-          submitLabel="Save"
-          onSubmit={() => run(() => api(`/api/folders/${state.folder.id}`, "PATCH", { name: text }))}
-        >
-          <Input
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={100}
-            aria-label="Folder name"
-          />
-        </FormDialog>
-      );
-    case "move-folder":
-      return (
-        <FormDialog
-          {...common}
-          title={`Move folder “${state.folder.name}”`}
-          submitLabel="Move"
-          onSubmit={() =>
-            run(() => api(`/api/folders/${state.folder.id}`, "PATCH", { parentId: target }))
-          }
-        >
-          <FolderPicker
-            folders={folders}
-            value={target}
-            onChange={setTarget}
-            exclude={subtreeIds(state.folder.id, folders)}
-          />
-        </FormDialog>
-      );
-    case "delete-folder":
-      return (
-        <FormDialog
-          {...common}
-          title="Delete folder?"
-          description={`“${state.folder.name}” will be deleted. Its books and subfolders are kept: they move up one level.`}
-          submitLabel="Delete"
-          danger
-          onSubmit={() => run(() => api(`/api/folders/${state.folder.id}`, "DELETE"))}
-        />
-      );
-  }
-}
-
 export default function Home() {
   const router = useRouter();
 
@@ -697,12 +78,13 @@ export default function Home() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<SortKey>("read");
+  const [showHidden, setShowHidden] = useState(false);
 
   useEffect(() => {
     try {
       const saved = localStorage.getItem(SORT_KEY) as SortKey | null;
       // eslint-disable-next-line react-hooks/set-state-in-effect -- restore preference once
-      if (saved && saved in SORTS) setSort(saved);
+      if (saved && Object.hasOwn(SORTS, saved)) setSort(saved);
     } catch {
       // ignore
     }
@@ -736,21 +118,45 @@ export default function Home() {
     window.history.pushState(null, "", folderUrl(id));
   }, []);
 
+  // Only the latest request may update the state (toggling "Show hidden"
+  // while a refresh is in flight must not be undone by the older answer).
+  const lastRequest = useRef(0);
+  const loadedOnce = useRef(false);
   const refreshLibrary = useCallback(async () => {
+    const request = ++lastRequest.current;
     try {
-      const res = await fetch("/api/library", { cache: "no-store" });
-      if (res.status === 401) {
-        window.location.replace("/login");
-        return;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { entries: LibraryEntry[]; folders: Folder[] };
+      const data = await apiFetch<{ entries: LibraryEntry[]; folders: Folder[] }>(
+        showHidden ? "/api/library?includeHidden=1" : "/api/library",
+      );
+      if (request !== lastRequest.current) return;
+      loadedOnce.current = true;
       setLibrary(data.entries);
-      setFolders(data.folders ?? []);
+      setFolders(data.folders);
     } catch {
+      if (request !== lastRequest.current) return;
+      if (!loadedOnce.current) setError("Could not load your library. Reload the page to retry.");
       setLibrary((prev) => prev ?? []);
     }
-  }, []);
+  }, [showHidden]);
+
+  /** Run a library change, report its error, then reload the library. */
+  const mutate = useCallback(
+    async (method: string, path: string, body: unknown) => {
+      setError(null);
+      try {
+        await apiFetch(path, { method, body });
+      } catch (e) {
+        setError(errorText(e));
+      }
+      void refreshLibrary();
+    },
+    [refreshLibrary],
+  );
+
+  const handleUnhide = useCallback(
+    (entry: LibraryEntry) => void mutate("PATCH", `/api/library/${entry.id}`, { hidden: false }),
+    [mutate],
+  );
 
   // Initial load + refresh on focus (progress made on another device).
   useEffect(() => {
@@ -783,28 +189,21 @@ export default function Home() {
       setResolving(true);
       setError(null);
       try {
-        const res = await fetch("/api/resolve", {
+        const book = await apiFetch<ResolveResponse>("/api/resolve", {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ url: effective }),
+          body: { url: effective },
         });
-        const payload = (await res.json()) as ResolveResponse | { error: string };
-        if (!res.ok) {
-          throw new Error("error" in payload ? payload.error : `HTTP ${res.status}`);
-        }
-        const data = payload as ResolveResponse;
         // A book added from inside a folder goes into that folder.
         if (currentFolder !== null) {
-          await api(`/api/library/${data.id}`, "PATCH", { folderId: currentFolder }).catch(
-            () => {},
-          );
+          await apiFetch(`/api/library/${book.id}`, {
+            method: "PATCH",
+            body: { folderId: currentFolder },
+          });
         }
-        router.push(
-          `/read/${data.id}/${encodeURIComponent(data.slug)}?p=${data.lastPage ?? 1}`,
-        );
+        router.push(readerHref(book.id, book.slug, book.lastPage));
         // Keep the button disabled during the route transition.
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorText(err));
         setResolving(false);
       }
     },
@@ -813,31 +212,21 @@ export default function Home() {
 
   /** Drag & drop: book or folder dropped on a folder (null = root). */
   const handleDrop = useCallback(
-    async (item: DragItem, folderId: number | null) => {
+    (item: DragItem, folderId: number | null) => {
       if (item.type === "folder") {
         if (item.id === folderId) return;
         if (folderId !== null && subtreeIds(item.id, folders).has(folderId)) return;
         if (folderById.get(item.id)?.parentId === folderId) return;
-      } else if (library?.find((b) => b.id === item.id)?.folderId === folderId) {
-        return;
+        void mutate("PATCH", `/api/folders/${item.id}`, { parentId: folderId });
+      } else if (library?.find((b) => b.id === item.id)?.folderId !== folderId) {
+        void mutate("PATCH", `/api/library/${item.id}`, { folderId });
       }
-      setError(null);
-      try {
-        if (item.type === "book") {
-          await api(`/api/library/${item.id}`, "PATCH", { folderId });
-        } else {
-          await api(`/api/folders/${item.id}`, "PATCH", { parentId: folderId });
-        }
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
-      void refreshLibrary();
     },
-    [folders, folderById, library, refreshLibrary],
+    [folders, folderById, library, mutate],
   );
 
   const continueEntry = useMemo(
-    () => library?.find((e) => e.lastPage && e.lastPage > 1) ?? null,
+    () => library?.find((e) => !e.hidden && e.lastPage && e.lastPage > 1) ?? null,
     [library],
   );
 
@@ -869,7 +258,9 @@ export default function Home() {
     const books = new Map<number, number>();
     const subs = new Map<number, number>();
     for (const b of library ?? []) {
-      if (b.folderId !== null) books.set(b.folderId, (books.get(b.folderId) ?? 0) + 1);
+      if (b.folderId !== null && !b.hidden) {
+        books.set(b.folderId, (books.get(b.folderId) ?? 0) + 1);
+      }
     }
     for (const f of folders) {
       if (f.parentId !== null) subs.set(f.parentId, (subs.get(f.parentId) ?? 0) + 1);
@@ -911,16 +302,17 @@ export default function Home() {
               spellCheck={false}
               autoComplete="off"
             />
-            <Button type="submit" size="lg" disabled={resolving || !url.trim()}>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={resolving || !url.trim()}
+              aria-label={resolving ? "Adding…" : "Add"}
+            >
               <PlusIcon />
               <span className="hidden sm:inline">{resolving ? "Adding…" : "Add"}</span>
             </Button>
           </div>
-          {error && (
-            <Alert variant="destructive" className="border-destructive/30 bg-destructive-soft">
-              {error}
-            </Alert>
-          )}
+          {error && <Alert variant="destructive">{error}</Alert>}
         </form>
 
         {continueEntry && !searching && !inFolder && <ContinueCard entry={continueEntry} />}
@@ -932,7 +324,7 @@ export default function Home() {
                 <Crumb
                   label="Library"
                   onClick={() => openFolder(null)}
-                  onDropItem={(item) => void handleDrop(item, null)}
+                  onDropItem={(item) => handleDrop(item, null)}
                 />
                 {crumbs.map((f, i) => (
                   <span key={f.id} className="flex min-w-0 items-center gap-0.5">
@@ -941,7 +333,7 @@ export default function Home() {
                       label={f.name}
                       current={i === crumbs.length - 1}
                       onClick={() => openFolder(f.id)}
-                      onDropItem={(item) => void handleDrop(item, f.id)}
+                      onDropItem={(item) => handleDrop(item, f.id)}
                     />
                   </span>
                 ))}
@@ -964,6 +356,19 @@ export default function Home() {
               >
                 <FolderPlusIcon />
                 <span className="hidden sm:inline">New folder</span>
+              </Button>
+            )}
+            {library && (
+              <Button
+                variant={showHidden ? "secondary" : "outline"}
+                size="lg"
+                onClick={() => setShowHidden((v) => !v)}
+                aria-pressed={showHidden}
+                title="Show hidden books"
+                aria-label="Show hidden books"
+              >
+                {showHidden ? <EyeIcon /> : <EyeOffIcon />}
+                <span className="hidden sm:inline">Show hidden</span>
               </Button>
             )}
             {library && library.length > 1 && (
@@ -1000,12 +405,13 @@ export default function Home() {
           </div>
 
           {library === null ? (
-            <SkeletonGrid />
+            <BookGridSkeleton />
           ) : library.length === 0 && folders.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border-strong px-6 py-14 text-center">
               <p className="font-medium">Your library is empty</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Paste a FlipHTML5 book link above to add your first book.
+                Paste a FlipHTML5 book link above to add a book. Books you hid are
+                listed with “Show hidden”.
               </p>
             </div>
           ) : (
@@ -1019,7 +425,7 @@ export default function Home() {
                       books={counts.books.get(f.id) ?? 0}
                       subfolders={counts.subs.get(f.id) ?? 0}
                       onOpen={openFolder}
-                      onDropItem={(item, id) => void handleDrop(item, id)}
+                      onDropItem={handleDrop}
                       onAction={setDialog}
                     />
                   ))}
@@ -1040,13 +446,14 @@ export default function Home() {
               ) : (
                 visibleBooks &&
                 visibleBooks.length > 0 && (
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                  <div className={BOOK_GRID}>
                     {visibleBooks.map((entry) => (
                       <BookCard
                         key={entry.id}
                         entry={entry}
                         folderPath={searching ? pathLabel(entry.folderId) : null}
                         onAction={setDialog}
+                        onUnhide={handleUnhide}
                       />
                     ))}
                   </div>

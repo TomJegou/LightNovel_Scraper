@@ -1,8 +1,14 @@
 import { NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
 import { fetchBookTitle, normalizeBookUrl, slugify } from "@/lib/fliphtml5";
 import { upsertMinimal } from "@/lib/library";
-import { rateLimit, sanitizeError, tooManyRequests } from "@/lib/security";
+import {
+  authorize,
+  jsonError,
+  readBookUrl,
+  readJsonObject,
+  upstreamErrorResponse,
+} from "@/lib/http";
+import { sanitizeError } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,32 +17,29 @@ export const dynamic = "force-dynamic";
  * Lightweight book resolver used by the home page to get { id, slug }
  * before redirecting to /read/[id]/[slug]. Unlike /api/pages, this does
  * NOT fetch or decrypt config.js — it only fetches the book's HTML page
- * to extract the title, so we can stay cheap and responsive.
+ * to extract the title, so we can stay cheap and responsive. That fetch also
+ * checks the book exists: nothing is added to the shared library otherwise.
  */
 export async function POST(req: NextRequest) {
-  const rl = rateLimit(req, "resolve", 30, 60_000);
-  if (!rl.ok) return tooManyRequests(rl.retryAfterSeconds);
-  const user = await requireUser(req);
+  const user = await authorize(req, "resolve", 30);
   if (user instanceof Response) return user;
 
-  let body: { url?: string };
-  try {
-    body = (await req.json()) as { url?: string };
-  } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  const body = await readJsonObject(req);
+  if (body instanceof Response) return body;
+  const url = readBookUrl(body);
+  if (!url) return jsonError("Missing or invalid 'url' field", 400);
 
-  const url = body?.url;
-  if (!url || typeof url !== "string" || url.length > 1024) {
-    return Response.json({ error: "Missing or invalid 'url' field" }, { status: 400 });
-  }
-
+  let book: { baseUrl: string; bookId: string; title: string | null; slug: string };
   try {
     const { baseUrl, bookId } = normalizeBookUrl(url);
     const title = await fetchBookTitle(baseUrl);
-    const slug = slugify(title, bookId);
+    book = { baseUrl, bookId, title, slug: slugify(title, bookId) };
+  } catch (e) {
+    return upstreamErrorResponse(e, "Failed to resolve book");
+  }
 
-    const entry = await upsertMinimal({ baseUrl, bookId, title, slug }, user.id);
+  try {
+    const entry = await upsertMinimal(book, user.id);
 
     return Response.json({
       id: entry.id,
@@ -48,9 +51,6 @@ export async function POST(req: NextRequest) {
       lastPage: entry.lastPage,
     });
   } catch (e) {
-    return Response.json(
-      { error: sanitizeError(e, "Failed to resolve book") },
-      { status: 400 },
-    );
+    return jsonError(sanitizeError(e, "Failed to save book"), 500);
   }
 }
