@@ -16,7 +16,8 @@ renders them in a clean, keyboard-navigable viewer.
 - Paste a FlipHTML5 book URL and list every page (high-resolution `.webp`).
 - Built-in image proxy to bypass hotlink protection and CORS.
 - Dedicated reader route (`/read/[id]/[slug]?p=N`) with full-screen viewer,
-  keyboard shortcuts (`←`, `→`, `Space`, `Esc`), thumbnail grid and
+  keyboard shortcuts (`←` previous page, `→` / `Space` next page, `Esc`
+  back to the library; in text mode only `Esc`), thumbnail grid and
   native browser history (back button closes the reader).
 - One-click download of the whole book as a `<slug>.zip` with pages
   numbered `0001.webp`, `0002.webp`, ...
@@ -114,6 +115,19 @@ npm run dev
 
 Then open [http://localhost:3000](http://localhost:3000) and sign in.
 
+### Configuration
+
+| Variable | Used by | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL` | app, admin CLI | **Required.** PostgreSQL connection string |
+| `BOOK_CACHE_DIR` | app | Page mirror folder. Default `./data/book-cache` under the working directory; `/data/book-cache` in the Compose setup |
+| `PORT`, `HOSTNAME` | app | Listening port and address (`3000`, `0.0.0.0` in the image) |
+| `NODE_ENV` | app | `production` makes API errors generic (details only in the server log) |
+| `POSTGRES_PASSWORD` | `docker-compose.yml` | Password of the `db` service, also put in the `web` service's `DATABASE_URL` |
+
+`npm run dev` reads `.env` / `.env.local` (Next.js); `npm run admin` reads
+`.env` if present.
+
 ### Useful scripts
 
 | Command          | Description                                      |
@@ -135,8 +149,12 @@ are managed with `bin/admin.mjs` (needs `DATABASE_URL`):
 | `migrate` | Create/upgrade the schema (`db/schema.sql`, idempotent) |
 | `user:create <name>` | Create a user (password prompted, min 8 chars) |
 | `user:passwd <name>` | Change password and revoke all its sessions |
-| `user:delete <name>` | Delete a user (and its sessions/progress) |
+| `user:delete <name>` | Delete a user with their sessions, folders, custom titles, hidden flags and reading progress. Books stay in the shared library |
 | `user:list` | List users |
+
+Usernames are 3–64 characters among letters, digits, `_`, `.`, `-` and `@`
+(e.g. `tom.jegou@homelab.lan`), stored lower-case; the password is read
+from the terminal, or from stdin when it is not a terminal.
 
 In Docker:
 
@@ -283,7 +301,8 @@ Response:
   "bookId": "<owner>/<book>",
   "title": "Book Title",
   "slug": "book-title",
-  "totalPages": 0
+  "totalPages": 0,
+  "lastPage": null
 }
 ```
 
@@ -297,10 +316,11 @@ Rate limit: **30 req/min/IP**.
 
 ### `POST /api/pages`
 
-Request:
+Request (`libraryId` optional: the reader sends it so the disk mirror can
+serve the book if FlipHTML5 fails, see below):
 
 ```json
-{ "url": "https://online.fliphtml5.com/<owner>/<book>/" }
+{ "url": "https://online.fliphtml5.com/<owner>/<book>/", "libraryId": 1 }
 ```
 
 Response:
@@ -325,6 +345,10 @@ Response:
 }
 ```
 
+Pages that have an SVG text layer also carry `overlayUrl`. When the book
+turns out to be a copy of an older one, the answer is
+`{ "duplicateOf": { … } }` instead (see _Duplicates_).
+
 The call also upserts the book into the server-side library so it shows
 up on the home page. `libraryId` is returned so the reader can key its
 reading progress against a stable id.
@@ -345,8 +369,10 @@ Rate limit: **20 req/min/IP**.
 Proxies a FlipHTML5 CDN image. The `u` parameter must point to a host in
 the allowlist (`online.fliphtml5.com`, `static.fliphtml5.com`) over HTTPS.
 Returns the binary with a safe, whitelisted `Content-Type` and
-`X-Content-Type-Options: nosniff`. Redirects are followed only to
-allowlisted hosts; an upstream error gives `502`.
+`X-Content-Type-Options: nosniff` and `Cache-Control: private,
+max-age=3600`. A missing `u` or a host outside the allowlist gives `400`.
+Redirects are followed only to allowlisted hosts; an upstream error gives
+`502`.
 
 Rate limit: **600 req/min/IP**.
 
@@ -370,11 +396,17 @@ Rate limit: **600 req/min/IP**.
 
 Same body as `/api/pages`. Returns a ZIP archive named `<slug>.zip` with
 the numbered pages (`0001.webp`, `0002.webp`, ...), their `.svg`
-overlays if any, and `_errors.txt` listing pages that failed. The archive
-is built in memory from FlipHTML5, then streamed.
+overlays if any, and `_errors.txt` listing pages that failed. The pages
+are always downloaded from FlipHTML5 (6 at a time), never read from the
+disk mirror: a book that FlipHTML5 no longer serves can still be read but
+not downloaded. The archive is uncompressed (`STORE`; the `.webp` files
+are already compressed), built in memory, then streamed.
 
-Rate limit: **4 req/min/IP**. Aggregate size is capped to protect the
-server from abuse.
+Errors: `400` / `404` / `502` as for `/api/resolve` when the book itself
+cannot be read; `413` when the pages add up to more than 3 GiB. The route
+allows up to **600 s** (`maxDuration`).
+
+Rate limit: **4 req/min/IP**.
 
 ### `GET /api/library`
 
@@ -409,7 +441,11 @@ folders.
 `title` is the user's custom title when they renamed the book, else
 `originalTitle`. `folderId` is `null` at the library root. Each entry also
 carries the signed-in user's `lastPage` (`null` if never opened; see
-_Reading progress_ below).
+_Reading progress_ below). `firstSeenAt` is when the book first entered
+the shared library, whoever added it (the home page's "Recently added" /
+"Oldest added" sorts use it). `lastReadAt` is the user's last progress
+save, or `firstSeenAt` if they never opened it; the list is ordered by it,
+most recent first.
 
 Rate limit: **120 req/min/IP**.
 
@@ -460,6 +496,12 @@ Book text, one entry per page, split into paragraphs:
 ```
 
 `status` is `"none"` (and `pages` empty) when the book has no text layer.
+The text is fetched from FlipHTML5 on the first request if the scan did
+not store it yet; if that fetch fails the answer is `502` and nothing is
+recorded, so the next request tries again. `404` if the book does not
+exist, `400` for a malformed id.
+
+Rate limit: **60 req/min/IP**.
 
 ## Text mode
 
@@ -499,7 +541,8 @@ recomputed from the stored text on the next library load.
 - `POST /api/pages` fetches the text **before** the images. If another
   book has the same fingerprint, the newer of the two is merged into the
   older: each user's folder, custom title and hidden flag move to the kept
-  book, the most recent reading position wins, then the newer row and its disk
+  book (unless that user already set their own on it), the most recent
+  reading position wins, then the newer row and its disk
   cache are deleted. When the book being opened is the newer one, the
   answer is `{ "duplicateOf": { id, slug, title, lastPage } }` and the
   reader opens the older copy with a notice.
@@ -524,8 +567,10 @@ at `src/lib/security.ts` and is reused by every route:
 - **Strict host allowlist** for all outbound HTTPS traffic, redirect
   targets included (`fetchUpstream`) — blocks SSRF attempts like
   `http://127.0.0.1/`, `file://`, metadata endpoints, etc.
-- **Bounded `fetch`** with a 20 s timeout and per-call byte limits
-  (2 MiB for `config.js`, 10 MiB per image, 3 GiB aggregate for the ZIP).
+- **Bounded `fetch`** with a 20 s timeout, at most 5 redirects and
+  per-call byte limits (2 MiB for `config.js` and the book page, 16 MiB
+  for the text index, 10 MiB per image, 3 GiB aggregate for the ZIP).
+  Books over 2000 pages are refused.
 - **Content-Type sanitization** on the image proxy: unknown MIME types
   fall back to `image/webp` and `nosniff` is always set.
 - **Fixed-window rate limiter** per client address + route (in-memory;
@@ -568,7 +613,8 @@ src/
 │   │   └── loading.tsx                # Skeleton shown during scrape
 │   ├── layout.tsx                     # Root layout (fonts, ThemeProvider)
 │   ├── page.tsx                       # Home: URL input + folders + library grid
-│   └── globals.css                    # Tailwind v4 + shadcn theme tokens
+│   ├── globals.css                    # Tailwind v4 + shadcn theme tokens
+│   └── favicon.ico, icon.svg, apple-icon.png  # App icons (static, so the proxy lets them through)
 ├── components/
 │   ├── ui/                            # shadcn/ui components (generated, owned)
 │   ├── library/                       # Home page pieces: BookCard, FolderCard (+ Crumb),
@@ -598,6 +644,8 @@ src/
         ├── deString.js                # Upstream Emscripten module (not modified)
         ├── text.ts                    # Search-index text cleanup
         └── index.ts                   # Scraping pipeline
+bin/admin.mjs                          # Admin CLI (migrate, users)
+db/schema.sql                          # Whole schema, idempotent, applied on every start
 test/                                  # npm test (node:test) + real fixtures
 ```
 
