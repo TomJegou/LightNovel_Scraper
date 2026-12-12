@@ -93,3 +93,10 @@ ALTER TABLE user_books ADD COLUMN IF NOT EXISTS folder_id INTEGER
 -- `user_books` is now an optional per-user layer (custom title, folder,
 -- hidden). Hiding a book only removes it from that user's view.
 ALTER TABLE user_books ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;
+
+-- v6: books uploaded as EPUB files. `source` says where a book comes from;
+-- an EPUB's `base_url` is "epub:sha256:<hash of the file>" (unique, so the
+-- same file uploaded twice is the same book). `toc` holds its table of
+-- contents: [{ "title": "…", "page": 12 }] (1-based virtual pages).
+ALTER TABLE books ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'fliphtml5';
+ALTER TABLE books ADD COLUMN IF NOT EXISTS toc JSONB;

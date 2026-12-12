@@ -27,6 +27,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { ApiError, apiFetch, errorText, readerHref } from "@/lib/api-client";
 import type { FlipBook as ScannedBook } from "@/lib/fliphtml5";
+import { pageLabel } from "@/lib/format";
 import type { LibraryEntry } from "@/lib/library";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +59,30 @@ function imageSrc(
     return `/api/library-cache?id=${book.libraryId}&page=${encodeURIComponent(pageNumber)}&kind=${kind}`;
   }
   return `/api/image?u=${encodeURIComponent(remoteUrl)}`;
+}
+
+/**
+ * An uploaded EPUB has no remote pages: its virtual pages are all on disk
+ * (illustrations under their label, text in the text mode), so the book is
+ * built locally instead of asking /api/pages, which only knows FlipHTML5.
+ */
+function epubBook(entry: LibraryEntry): FlipBook {
+  const count = entry.totalPages;
+  return {
+    baseUrl: entry.baseUrl,
+    bookId: entry.bookId,
+    title: entry.originalTitle,
+    slug: entry.slug,
+    totalPageCount: count,
+    pages: Array.from({ length: count }, (_, i) => ({
+      index: i,
+      pageNumber: pageLabel(i, count),
+      largeUrl: "",
+      thumbUrl: "",
+    })),
+    libraryId: entry.id,
+    pagesCached: true,
+  };
 }
 
 function parsePageParam(raw: string | null): number {
@@ -169,6 +194,12 @@ export default function ReaderPage() {
           router.replace(readerHref(libEntry.id, libEntry.slug, libEntry.lastPage));
         }
 
+        if (libEntry.source === "epub") {
+          setBook(epubBook(libEntry));
+          setStatus("ready");
+          return;
+        }
+
         setStatus("scanning");
         const pagesPayload = await apiFetch<FlipBook | { duplicateOf: DuplicateOf }>(
           "/api/pages",
@@ -215,6 +246,11 @@ export default function ReaderPage() {
     setCurrentIndex((cur) => (cur === clamped ? cur : clamped));
   }, [book, requestedPage]);
 
+  // An EPUB is read as text only. Forced here, not saved: the user's
+  // preferred mode for FlipHTML5 books stays as it is.
+  const isEpub = entry?.source === "epub";
+  const viewMode = isEpub ? "text" : mode;
+
   const currentPage = book ? book.pages[currentIndex] : null;
   const hasPrev = !!book && currentIndex > 0;
   const hasNext = !!book && currentIndex < book.pages.length - 1;
@@ -232,7 +268,7 @@ export default function ReaderPage() {
   // the thumbnail grid on mobile, and overflow:hidden on body breaks that).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (mode === "text" && e.key !== "Escape") return;
+      if (viewMode === "text" && e.key !== "Escape") return;
       // Space on a focused control activates it; it must not turn the page.
       const target = e.target instanceof Element ? e.target : null;
       if (e.key === " " && target?.closest("button, a, input, textarea, select, [role=button]")) {
@@ -253,7 +289,7 @@ export default function ReaderPage() {
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, [goPrev, goNext, router, mode]);
+  }, [goPrev, goNext, router, viewMode]);
 
   // Sync ?p=N to the URL whenever currentIndex changes (replace, not push,
   // so page flips don't pile up history entries). We read the current
@@ -397,7 +433,7 @@ export default function ReaderPage() {
                   : "—"}
             </p>
           </div>
-          {book && (
+          {book && !isEpub && (
             <Button
               variant="ghost"
               size="icon-lg"
@@ -408,14 +444,21 @@ export default function ReaderPage() {
               {mode === "text" ? <ImageIcon /> : <TypeIcon />}
             </Button>
           )}
-          {book && mode === "image" && (
+          {book && viewMode === "image" && (
             <Button asChild variant="ghost" size="icon-lg">
               <a href="#pages" aria-label="All pages" title="All pages">
                 <LayoutGridIcon />
               </a>
             </Button>
           )}
-          {book && (
+          {book && isEpub && (
+            <Button asChild variant="ghost" size="icon-lg">
+              <a href={`/api/library/${book.libraryId}/file`} download aria-label="Download EPUB" title="Download EPUB">
+                <DownloadIcon />
+              </a>
+            </Button>
+          )}
+          {book && !isEpub && (
             <Button
               variant="ghost"
               size="icon-lg"
@@ -454,7 +497,7 @@ export default function ReaderPage() {
 
       {/* Page: tap the left/right third to turn pages */}
       {/* An error with a loaded book (e.g. a failed ZIP) is shown in the header. */}
-      {mode === "text" && book ? (
+      {viewMode === "text" && book ? (
         <main className="flex-1">
           <TextReader
             bookId={book.libraryId ?? id}
@@ -567,7 +610,7 @@ export default function ReaderPage() {
       )}
 
       {/* Thumbnail grid */}
-      {book && mode === "image" && (
+      {book && viewMode === "image" && (
         <section id="pages" className="scroll-mt-16 border-t border-border bg-card">
           <div className="mx-auto max-w-6xl px-4 py-6">
             <div className="mb-4 flex items-center justify-between">

@@ -1,3 +1,12 @@
+/**
+ * Label of page `index` (0-based) in a book of `count` pages: "0001"…,
+ * at least 4 digits, as FlipHTML5 pages are numbered. Disk cache file
+ * names and /api/library-cache use it.
+ */
+export function pageLabel(index: number, count: number): string {
+  return String(index + 1).padStart(Math.max(4, String(count).length), "0");
+}
+
 /** "3 h ago", "2 mo ago"… */
 export function formatRelative(ms: number): string {
   const diff = Date.now() - ms;

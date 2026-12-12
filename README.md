@@ -2,7 +2,8 @@
 
 A small Next.js 16 application that extracts light novels published on
 [FlipHTML5](https://online.fliphtml5.com/) and turns them into a mobile-friendly
-reader, with optional bulk download as a ZIP archive.
+reader, with optional bulk download as a ZIP archive. Books can also be
+uploaded as EPUB files.
 
 The reader viewport on fliphtml5.com is not practical on phones, so this app
 server-side scrapes each book, serves the pages through an image proxy, and
@@ -31,6 +32,10 @@ renders them in a clean, keyboard-navigable viewer.
 - **Folders & renaming**: organise your library in folders and subfolders
   (drag & drop or "Move to…"), and give any book your own title. Both are
   per user.
+- **EPUB upload**: drop `.epub` files on the home page (or pick them, on a
+  phone). They are read in the text mode, with their illustrations and a
+  chapter menu, and the original file can be downloaded back (see
+  _EPUB books_).
 - **Duplicate detection**: a book whose text matches one already stored
   (same volume uploaded at another FlipHTML5 address) is merged into it
   instead of being downloaded again (see _Duplicates_).
@@ -222,6 +227,9 @@ and an HTTP healthcheck. The container runs as the non-root `nextjs` user
   every asset is mirrored to disk and a `.complete` marker is written.
   The reader then serves images from `/api/library-cache`, so books stay
   readable if FlipHTML5 changes or goes away.
+  For an uploaded EPUB the same folder holds **`book.epub`, the only copy of
+  the uploaded file** (plus its illustrations and cover): back this volume up
+  as well as the database.
 - **Backup**:
   ```bash
   docker compose exec db pg_dump -U lightnovel lightnovel > backup.sql
@@ -270,12 +278,35 @@ the header (initials and sign-out button).
 The book's cover (first page thumbnail), for the library grid. The book
 must exist in the shared library (`404` otherwise, `400` if the id
 is malformed). Served from the disk cache (`<id>/thumb/0001.webp`) when
-present, else fetched from FlipHTML5 through the allowlist (10 MiB cap).
-`404` when the book has no cover or the upstream fails; the client then
-shows a coloured placeholder with the title. Sent with
+present, else fetched from FlipHTML5 through the allowlist (10 MiB cap);
+an EPUB's cover only comes from the disk. The `Content-Type` is taken
+from the file's first bytes (JPEG, PNG, GIF or WebP; anything else is not
+served). `404` when the book has no cover or the upstream fails; the client
+then shows a coloured placeholder with the title. Sent with
 `Cache-Control: private, max-age=86400` and `nosniff`.
 
 Rate limit: **600 req/min/IP**.
+
+### `POST /api/upload`
+
+Adds an EPUB to the shared library. The body is the **raw file** (not
+multipart), e.g. `Content-Type: application/epub+zip`; the file name may be
+sent URL-encoded in `X-File-Name` (used as the title when the EPUB has
+none). Up to 100 MiB: past that, `413` as soon as the limit is crossed,
+whatever `Content-Length` says.
+
+```json
+{ "id": 7, "slug": "book-title", "title": "Book Title", "totalPages": 279, "lastPage": null, "created": true }
+```
+
+`201` for a new book; `200` with `"created": false` when the same file
+(same SHA-256) is already in the library, which only shows it again to the
+caller if they had hidden it. `400` with a message when the file cannot be
+read as an EPUB (not a ZIP, no package, too large once unpacked, nothing to
+read…). The route is left out of `src/proxy.ts`, which would otherwise cut
+the body at 10 MB (see _EPUB books_), and checks the session itself.
+
+Rate limit: **10 req/min/IP**.
 
 ### `POST /api/resolve`
 
@@ -380,6 +411,9 @@ Rate limit: **600 req/min/IP**.
 
 Serves a previously mirrored `.webp` (or `.svg` overlay, sanitised and
 sent with a restrictive CSP) from `BOOK_CACHE_DIR` (no upstream fetch).
+For an EPUB, `large` is the illustration of an image page, in its own
+format: the `Content-Type` is taken from the file's first bytes, and a
+file that is not a JPEG, PNG, GIF or WebP gives `404`.
 Query parameters:
 
 - `id` — library row id (positive integer).
@@ -421,6 +455,7 @@ folders.
     {
       "id": 1,
       "baseUrl": "https://online.fliphtml5.com/<owner>/<book>/",
+      "source": "fliphtml5",
       "bookId": "<owner>/<book>",
       "title": "My title",
       "originalTitle": "Book Title",
@@ -438,6 +473,8 @@ folders.
 }
 ```
 
+`source` is `"fliphtml5"` or `"epub"`; an EPUB's `baseUrl` is
+`epub:sha256:<hash of the file>` and its `bookId` `epub/<first 12 hex>`.
 `title` is the user's custom title when they renamed the book, else
 `originalTitle`. `folderId` is `null` at the library root. Each entry also
 carries the signed-in user's `lastPage` (`null` if never opened; see
@@ -492,16 +529,32 @@ Books are never deleted from the shared library through the API. Returns
 Book text, one entry per page, split into paragraphs:
 
 ```json
-{ "status": "ok", "pages": [{ "page": 1, "paragraphs": ["…"] }] }
+{
+  "status": "ok",
+  "source": "epub",
+  "merge": false,
+  "pages": [{ "page": 2, "paragraphs": ["Chapter 1", "…"], "headings": [0] }],
+  "toc": [{ "title": "Chapter 1", "page": 2 }]
+}
 ```
 
 `status` is `"none"` (and `pages` empty) when the book has no text layer.
+A page with no paragraph is an image page. `merge: true` (FlipHTML5) lets
+the client join a paragraph cut by a page break; EPUB pages always end
+between paragraphs. `headings` (indexes into `paragraphs`) and `toc`
+(chapters with their first page) are only filled for EPUB books.
 The text is fetched from FlipHTML5 on the first request if the scan did
 not store it yet; if that fetch fails the answer is `502` and nothing is
 recorded, so the next request tries again. `404` if the book does not
 exist, `400` for a malformed id.
 
 Rate limit: **60 req/min/IP**.
+
+### `GET /api/library/:id/file`
+
+The original file of an uploaded EPUB, as `<slug>.epub`
+(`Content-Disposition: attachment`). `404` for a FlipHTML5 book or an
+unknown id. Rate limit: **30 req/min/IP**.
 
 ## Text mode
 
@@ -525,10 +578,55 @@ needed.
   as images inline. The page being read is tracked while scrolling, so
   progress stays in sync with the image mode.
 
+## EPUB books
+
+The home page has a drop zone for `.epub` files, with a "Choose files"
+button (the only way on a phone). Files are sent one at a time to
+`POST /api/upload`, with a progress bar each; a book uploaded from inside
+a folder goes into that folder. Uploaded books join the shared library
+like scanned ones.
+
+- **Virtual pages.** An EPUB has no pages, while the whole app counts in
+  pages (`?p=`, reading progress, the text mode). The text is therefore cut
+  into pages of about 2,000 characters, always between paragraphs, with a
+  new page at each chapter and never a heading alone at the end of a page;
+  each illustration is a page of its own. Very long books get bigger pages
+  so as to stay under 2,000 pages (`src/lib/epub/`).
+- **Reading.** EPUB books open in the text mode only (the image mode and
+  the ZIP download are hidden; the user's preferred mode for FlipHTML5
+  books is left as it is). Headings are shown as headings, and a chapter
+  menu built from the EPUB's table of contents (EPUB 3 nav or EPUB 2 NCX)
+  jumps to a chapter. The download button returns the original `.epub`.
+- **Storage.** `books.source = 'epub'`, `books.toc` holds the table of
+  contents, and each page's text is stored as JSON in `book_pages_text`
+  (`{"p": [paragraphs], "h": [heading indexes]}`, `""` for an image page):
+  it is already clean and never goes through the FlipHTML5 cleanup. On
+  disk, under the book's cache folder: `book.epub` (the original),
+  `large/<page>.webp` for illustrations and `thumb/0001.webp` for the
+  cover — the names are the cache's, the bytes keep their own format
+  (JPEG, PNG…), and the type is sniffed when served.
+- **Same file again.** The file's SHA-256 is part of its `baseUrl`, so
+  uploading it again returns the existing book. EPUB books never take part
+  in fingerprint-based duplicate merging: a merge deletes the newer book's
+  disk folder, which for an EPUB holds the only copy of the uploaded file.
+- **Untrusted file.** The upload is capped at 100 MiB; the ZIP at 5,000
+  entries, 50 MiB per unpacked entry and 400 MiB in all, counted while
+  inflating (never taken from the ZIP headers); images at 20 MiB. Paths are
+  resolved inside the archive only (`../`, absolute paths and anything with
+  a scheme such as `http:` or `data:` are ignored: nothing is fetched). The
+  markup is reduced to plain paragraphs, headings and images — no HTML,
+  CSS or script from the book is ever served — and only raster images
+  (JPEG, PNG, GIF, WebP, checked by their first bytes) are kept.
+- **Proxy.** With a Next.js proxy (`src/proxy.ts`), request bodies are
+  buffered and silently cut at 10 MB (`proxyClientMaxBodySize`). The upload
+  route is therefore left out of the proxy matcher and reads the body as a
+  stream itself, with its own cap.
+
 ## Duplicates
 
 The same volume is often uploaded at several FlipHTML5 addresses. Each
-book gets a **fingerprint**: the SHA-256 of its page text, cleaned like the
+FlipHTML5 book (EPUB books are left out, see _EPUB books_) gets a
+**fingerprint**: the SHA-256 of its page text, cleaned like the
 text mode (watermarks and page numbers dropped), lower-cased and reduced
 to letters and digits (`src/lib/dedupe.ts`). Books with under 2000 such
 characters (image-only) get none (stored as `v2:none`, so they are not
@@ -603,9 +701,11 @@ src/
 │   │   ├── library/route.ts           # Library listing (GET)
 │   │   ├── library/[id]/route.ts      # Library entry (GET / PATCH / DELETE = hide)
 │   │   ├── library/[id]/text/route.ts # Book text for the text mode
+│   │   ├── library/[id]/file/route.ts # Original file of an uploaded EPUB
 │   │   ├── pages/route.ts             # Full scrape + upsert + disk mirror
 │   │   ├── progress/[id]/route.ts     # Save reading position
-│   │   └── resolve/route.ts           # Lightweight title resolver (+ minimal upsert)
+│   │   ├── resolve/route.ts           # Lightweight title resolver (+ minimal upsert)
+│   │   └── upload/route.ts            # EPUB upload (outside the proxy)
 │   ├── login/page.tsx                 # Sign-in form
 │   ├── read/[id]/[slug]/
 │   │   ├── layout.tsx                 # Reader metadata
@@ -618,7 +718,7 @@ src/
 ├── components/
 │   ├── ui/                            # shadcn/ui components (generated, owned)
 │   ├── library/                       # Home page pieces: BookCard, FolderCard (+ Crumb),
-│   │                                  #   ContinueCard, ActionDialog, drag & drop, model
+│   │                                  #   ContinueCard, ActionDialog, UploadZone, drag & drop, model
 │   ├── ActionMenu.tsx                 # "⋮" card menu (DropdownMenu)
 │   ├── FormDialog.tsx                 # Form in a Dialog (rename, move, confirm)
 │   ├── ThemeProvider.tsx, theme.ts    # next-themes wrapper, theme key and type
@@ -628,12 +728,15 @@ src/
     ├── utils.ts                       # cn() (shadcn)
     ├── api-client.ts                  # Browser: apiFetch(), readerHref()
     ├── folder-tree.ts                 # Folder path / subtree / indented list
-    ├── format.ts                      # Relative dates
+    ├── format.ts                      # Relative dates, page labels ("0001")
+    ├── image-type.ts                  # Image type from the first bytes
     ├── auth.ts                        # Password check, sessions, requireUser()
     ├── book-cache.ts                  # Mirror page assets to disk; read helpers
     ├── book-text.ts                   # Store / read the page text
     ├── db.ts                          # Postgres pool (pg), withTransaction()
     ├── dedupe.ts                      # Text fingerprint, duplicate merge
+    ├── epub-import.ts                 # Upload → database + disk
+    ├── epub/index.ts                  # EPUB reader: limits, paths, chapters, virtual pages
     ├── folders.ts                     # Per-user folder tree
     ├── http.ts                        # Route helpers: authorize, parseId, JSON body, errors
     ├── library.ts                     # Shared books + per-user layer and progress
@@ -646,7 +749,8 @@ src/
         └── index.ts                   # Scraping pipeline
 bin/admin.mjs                          # Admin CLI (migrate, users)
 db/schema.sql                          # Whole schema, idempotent, applied on every start
-test/                                  # npm test (node:test) + real fixtures
+test/                                  # npm test (node:test) + real fixtures (FlipHTML5);
+                                       #   EPUBs are built synthetically in the tests
 ```
 
 ## UI

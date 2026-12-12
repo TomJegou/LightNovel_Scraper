@@ -19,6 +19,7 @@ import { BOOK_GRID, BookCard, BookGridSkeleton } from "@/components/library/Book
 import { ContinueCard } from "@/components/library/ContinueCard";
 import type { DragItem } from "@/components/library/drag";
 import { Crumb, FolderCard } from "@/components/library/FolderCard";
+import { UploadZone } from "@/components/library/UploadZone";
 import {
   SORTS,
   titleOf,
@@ -315,6 +316,8 @@ export default function Home() {
           {error && <Alert variant="destructive">{error}</Alert>}
         </form>
 
+        <UploadZone folderId={currentFolder} onUploaded={() => void refreshLibrary()} />
+
         {continueEntry && !searching && !inFolder && <ContinueCard entry={continueEntry} />}
 
         <section className="space-y-4">
@@ -440,7 +443,7 @@ export default function Home() {
                 <div className="rounded-2xl border border-dashed border-border-strong px-6 py-12 text-center">
                   <p className="font-medium">This folder is empty</p>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Drag books here, use “Move to…” in a book’s menu, or add a link above.
+                    Drag books here, use “Move to…” in a book’s menu, or add a link or an EPUB above.
                   </p>
                 </div>
               ) : (

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { PAGE_LABEL_RE, readCachedPage, type CacheKind } from "@/lib/book-cache";
 import { authorize, parseId } from "@/lib/http";
+import { sniffImageType } from "@/lib/image-type";
 import { getBook } from "@/lib/library";
 import { sanitizeError } from "@/lib/security";
 
@@ -81,10 +82,14 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    // FlipHTML5 pages are WebP; an EPUB's images keep their own format
+    // under the same file names. Anything else is not served.
+    const type = sniffImageType(buf);
+    if (!type) return new Response("Not an image", { status: 404 });
     return new Response(new Uint8Array(buf), {
       status: 200,
       headers: {
-        "content-type": "image/webp",
+        "content-type": type,
         "content-disposition": "inline",
         "x-content-type-options": "nosniff",
         // private: the response sits behind authentication.

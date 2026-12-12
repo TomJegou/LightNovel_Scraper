@@ -54,7 +54,9 @@ const isCurrent = (stored: string | null): stored is string =>
  */
 async function ensureFingerprint(bookId: number): Promise<string | null> {
   const [row] = await query<{ fingerprint: string | null; text_status: string | null }>(
-    `SELECT fingerprint, text_status FROM books WHERE id = $1`,
+    // EPUB books never take part: merging deletes the newer book's disk
+    // folder, which for an EPUB holds the only copy of the uploaded file.
+    `SELECT fingerprint, text_status FROM books WHERE id = $1 AND source = 'fliphtml5'`,
     [bookId],
   );
   if (!row) return null;
@@ -78,7 +80,7 @@ async function ensureFingerprint(bookId: number): Promise<string | null> {
 export async function backfillFingerprints(limit = 50): Promise<number> {
   const rows = await query<{ id: number }>(
     `SELECT id FROM books
-     WHERE text_status = 'ok'
+     WHERE text_status = 'ok' AND source = 'fliphtml5'
        AND (fingerprint IS NULL OR fingerprint NOT LIKE $2)
      ORDER BY id LIMIT $1`,
     [limit, `${FINGERPRINT_VERSION}:%`],
@@ -94,7 +96,9 @@ export async function findDuplicateOf(bookId: number): Promise<number | null> {
   // Books still carrying an older fingerprint version would never match.
   await backfillFingerprints();
   const rows = await query<{ id: number }>(
-    `SELECT id FROM books WHERE fingerprint = $1 AND id <> $2 ORDER BY id LIMIT 1`,
+    `SELECT id FROM books
+     WHERE fingerprint = $1 AND id <> $2 AND source = 'fliphtml5'
+     ORDER BY id LIMIT 1`,
     [fingerprint, bookId],
   );
   return rows[0]?.id ?? null;

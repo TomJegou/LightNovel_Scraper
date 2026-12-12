@@ -5,6 +5,32 @@ import { fetchSearchText, fetchSearchTextUrl } from "@/lib/fliphtml5";
 
 export type TextStatus = "ok" | "none";
 
+/** One virtual page of an EPUB, as stored in `book_pages_text.raw`. */
+export type EpubPageText = { paragraphs: string[]; headings: number[] };
+
+/**
+ * EPUB pages are stored as JSON `{"p": [...], "h": [...]}` (paragraphs,
+ * heading indexes): their text is already clean and must not go through
+ * the FlipHTML5 cleanup (cleanPageText). Image pages are stored as "".
+ */
+export function encodeEpubPage(page: EpubPageText): string {
+  return JSON.stringify({ p: page.paragraphs, h: page.headings });
+}
+
+export function decodeEpubPage(raw: string): EpubPageText {
+  if (!raw) return { paragraphs: [], headings: [] };
+  try {
+    const v = JSON.parse(raw) as { p?: unknown; h?: unknown };
+    const paragraphs = Array.isArray(v.p) ? v.p.filter((x): x is string => typeof x === "string") : [];
+    const headings = Array.isArray(v.h)
+      ? v.h.filter((x): x is number => Number.isInteger(x) && x >= 0 && x < paragraphs.length)
+      : [];
+    return { paragraphs, headings };
+  } catch {
+    return { paragraphs: [], headings: [] };
+  }
+}
+
 /**
  * Make sure the page text of a book is stored. Fetches FlipHTML5's search
  * index once; afterwards the book is marked 'ok' or 'none'. A transient
@@ -17,12 +43,14 @@ export async function ensureBookText(
   baseUrl: string,
   searchTextUrl?: string | null,
 ): Promise<TextStatus> {
-  const [row] = await query<{ text_status: string | null }>(
-    `SELECT text_status FROM books WHERE id = $1`,
+  const [row] = await query<{ text_status: string | null; source: string }>(
+    `SELECT text_status, source FROM books WHERE id = $1`,
     [bookId],
   );
   if (!row) throw new Error("Book not found");
   if (row.text_status === "ok" || row.text_status === "none") return row.text_status;
+  // An EPUB's text is stored at import: never fetch anything for it.
+  if (row.source !== "fliphtml5") return "none";
 
   const url =
     searchTextUrl === undefined ? await fetchSearchTextUrl(baseUrl) : searchTextUrl;

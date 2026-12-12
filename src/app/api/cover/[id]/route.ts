@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 
 import { readCachedPage } from "@/lib/book-cache";
 import { authorize, parseId } from "@/lib/http";
+import { sniffImageType } from "@/lib/image-type";
 import { getCover } from "@/lib/library";
 import { fetchUpstream, pickSafeImageType } from "@/lib/security";
 
@@ -27,13 +28,18 @@ export async function GET(req: NextRequest, { params }: Params) {
   };
 
   const cached = readCachedPage(id, "0001", "thumb");
-  if (cached) {
+  // An EPUB cover is stored with its own format (JPEG, PNG…).
+  const cachedType = cached ? sniffImageType(cached) : null;
+  if (cached && cachedType) {
     return new Response(new Uint8Array(cached), {
-      headers: { ...headers, "content-type": "image/webp" },
+      headers: { ...headers, "content-type": cachedType },
     });
   }
 
-  if (!cover.coverUrl) return new Response("No cover", { status: 404 });
+  // EPUB books have no remote cover: never go upstream for them.
+  if (cover.source !== "fliphtml5" || !cover.coverUrl) {
+    return new Response("No cover", { status: 404 });
+  }
   try {
     const { body, contentType } = await fetchUpstream(cover.coverUrl, { referer: true });
     return new Response(new Uint8Array(body), {

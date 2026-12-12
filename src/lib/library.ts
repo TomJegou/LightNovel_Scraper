@@ -2,9 +2,14 @@ import "server-only";
 
 import { query } from "@/lib/db";
 
+/** Where a book comes from: scanned on FlipHTML5, or uploaded as a file. */
+export type BookSource = "fliphtml5" | "epub";
+
 export type LibraryEntry = {
   id: number;
+  /** FlipHTML5 address, or "epub:sha256:<hash>" for an uploaded EPUB. */
   baseUrl: string;
+  source: BookSource;
   bookId: string;
   /** Title shown to the current user: their custom title, else the book's. */
   title: string | null;
@@ -29,6 +34,7 @@ export type LibraryEntry = {
 type BookRow = {
   id: number;
   base_url: string;
+  source: string;
   book_id: string;
   title: string | null;
   slug: string;
@@ -46,13 +52,16 @@ function rowToEntry(row: BookRow): LibraryEntry {
   return {
     id: row.id,
     baseUrl: row.base_url,
+    source: row.source === "epub" ? "epub" : "fliphtml5",
     bookId: row.book_id,
     title: row.custom_title ?? row.title,
     originalTitle: row.title,
     slug: row.slug,
     totalPages: row.total_pages,
     folderId: row.folder_id,
-    hasCover: row.cover_url !== null,
+    // An EPUB's cover only exists on disk (thumbnail of page 1); a missing
+    // one gives a 404 and the client's placeholder.
+    hasCover: row.cover_url !== null || row.source === "epub",
     firstSeenAt: row.first_seen_at.getTime(),
     hidden: row.hidden === true,
     lastReadAt: (row.progress_updated_at ?? row.first_seen_at).getTime(),
@@ -65,7 +74,7 @@ function rowToEntry(row: BookRow): LibraryEntry {
  * (custom title, folder, hidden) and reading progress.
  */
 const SELECT_BOOKS = `
-  SELECT b.id, b.base_url, b.book_id, b.title, b.slug, b.total_pages, b.cover_url,
+  SELECT b.id, b.base_url, b.source, b.book_id, b.title, b.slug, b.total_pages, b.cover_url,
          b.first_seen_at, ub.custom_title, ub.folder_id, ub.hidden,
          p.last_page, p.updated_at AS progress_updated_at
   FROM books b
@@ -239,10 +248,22 @@ export async function saveProgress(
 }
 
 /** Cover source for a book (null if the book does not exist). */
-export async function getCover(id: number): Promise<{ coverUrl: string | null } | null> {
-  const rows = await query<{ cover_url: string | null }>(
-    `SELECT cover_url FROM books WHERE id = $1`,
+export async function getCover(
+  id: number,
+): Promise<{ coverUrl: string | null; source: BookSource } | null> {
+  const rows = await query<{ cover_url: string | null; source: string }>(
+    `SELECT cover_url, source FROM books WHERE id = $1`,
     [id],
   );
-  return rows[0] ? { coverUrl: rows[0].cover_url } : null;
+  if (!rows[0]) return null;
+  return { coverUrl: rows[0].cover_url, source: rows[0].source === "epub" ? "epub" : "fliphtml5" };
+}
+
+/** Table of contents of an EPUB book ([] for other books). */
+export async function getToc(id: number): Promise<Array<{ title: string; page: number }>> {
+  const rows = await query<{ toc: Array<{ title: string; page: number }> | null }>(
+    `SELECT toc FROM books WHERE id = $1`,
+    [id],
+  );
+  return rows[0]?.toc ?? [];
 }

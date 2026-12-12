@@ -314,6 +314,38 @@ export async function ensureBookPagesOnDisk(
   return { complete, saved, errors };
 }
 
+/** The uploaded file of an EPUB book. */
+export function epubFilePath(libraryId: number): string {
+  return path.join(cacheDirForBook(libraryId), "book.epub");
+}
+
+/**
+ * Store an uploaded EPUB: the original file, its illustrations as the
+ * "large" asset of their virtual page and its cover as the thumbnail of
+ * page 1 (what /api/cover serves). Image files keep the cache's `.webp`
+ * names but hold the original JPEG / PNG / GIF / WebP bytes: their type is
+ * sniffed when served.
+ */
+export async function writeEpubFiles(
+  libraryId: number,
+  files: {
+    original: Uint8Array;
+    images: Array<{ label: string; data: Uint8Array }>;
+    cover: Uint8Array | null;
+  },
+): Promise<void> {
+  if (!Number.isFinite(libraryId) || libraryId <= 0) throw new Error("invalid library id");
+  fs.mkdirSync(subdir(libraryId, "large"), { recursive: true });
+  fs.mkdirSync(subdir(libraryId, "thumb"), { recursive: true });
+  for (const img of files.images) {
+    if (!PAGE_LABEL_RE.test(img.label)) throw new Error(`invalid page label: ${img.label}`);
+    await writeFileAtomic(pathFor(libraryId, img.label, "large"), img.data);
+  }
+  if (files.cover) await writeFileAtomic(pathFor(libraryId, "0001", "thumb"), files.cover);
+  // Last: its presence means the book's files are all on disk.
+  await writeFileAtomic(epubFilePath(libraryId), files.original);
+}
+
 /** Best-effort removal of all cached files for a library id. */
 export function removeBookCache(libraryId: number): void {
   if (!Number.isFinite(libraryId) || libraryId <= 0) return;

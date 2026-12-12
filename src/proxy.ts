@@ -24,5 +24,8 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|svg|ico|webp)$).*)"],
+  // /api/upload is left out: through a proxy, Next.js buffers request
+  // bodies and silently cuts them at 10 MB (proxyClientMaxBodySize), which
+  // would corrupt EPUB uploads. The route checks the session itself.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/upload|.*\\.(?:png|svg|ico|webp)$).*)"],
 };

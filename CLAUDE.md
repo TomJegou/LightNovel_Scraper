@@ -3,7 +3,8 @@
 # LightNovel Scraper
 
 Next.js 16 (App Router) + PostgreSQL app that scrapes FlipHTML5 light
-novels and serves a reader (images or extracted text) on phone and PC.
+novels, or imports uploaded EPUB files, and serves a reader (images or
+extracted text) on phone and PC.
 README.md is the user-facing reference (API, Docker, security); keep it in
 sync with any behaviour change.
 
@@ -34,6 +35,8 @@ Node 22.18+ is required (tests and `--env-file-if-exists`).
   429 and the image routes answer plain text.
 - `src/proxy.ts` — Next 16 proxy (ex-middleware): optimistic cookie check,
   redirects to `/login`. Real auth is `requireUser()` in each route.
+  `/api/upload` is excluded from its matcher: with a proxy, Next.js
+  buffers request bodies and silently cuts them at 10 MB.
 - `src/lib/`
   - `security.ts` — host allowlist, `fetchUpstream` (the only way to reach
     FlipHTML5: size/time limits, redirects re-checked, `USER_AGENT`), rate limiter.
@@ -42,7 +45,11 @@ Node 22.18+ is required (tests and `--env-file-if-exists`).
     `files/search/search_config.js`, text cleanup in `text.ts`.
   - `library.ts`, `folders.ts`, `dedupe.ts`, `book-text.ts` — SQL access;
     `db.ts` has the pool and `withTransaction`.
-  - `book-cache.ts` — disk mirror of page assets under `BOOK_CACHE_DIR`.
+  - `book-cache.ts` — disk mirror of page assets under `BOOK_CACHE_DIR`;
+    for an EPUB also `book.epub`, the only copy of the uploaded file.
+  - `epub/` — EPUB reader, no I/O (limits counted while inflating, paths
+    kept inside the archive, markup reduced to paragraphs / headings /
+    raster images, virtual pages); `epub-import.ts` stores the result.
 - `src/components/` — app components (PascalCase files); `library/` holds
   the home page pieces, `ui/` is shadcn/ui (generated, owned by the project).
 - Client code calls the API through `apiFetch` (`src/lib/api-client.ts`):
@@ -59,6 +66,13 @@ Node 22.18+ is required (tests and `--env-file-if-exists`).
   deleted through the API. Adding a hidden book again un-hides it.
 - Duplicates (same text fingerprint at another FlipHTML5 address) are merged
   into the oldest book on full scan.
+- `books.source` is `fliphtml5` or `epub`. Every consumer of `baseUrl` /
+  `book_pages_text` branches on it: an EPUB has no remote pages (reader
+  builds them locally, never `/api/pages`), its text is JSON
+  (`encodeEpubPage`) that must not go through `cleanPageText`, and its
+  pages are "virtual" (~2,000 characters, cut between paragraphs).
+- EPUB books never take part in fingerprint merging: a merge deletes the
+  newer book's disk folder, i.e. the uploaded file.
 
 ## Conventions
 
