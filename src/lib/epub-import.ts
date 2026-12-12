@@ -42,15 +42,17 @@ export async function importEpub(
   const title = book.title ?? fallbackTitle;
   const bookId = `epub/${sha.slice(0, 12)}`;
   const count = book.pages.length;
-  const hasText = book.pages.some((p) => p.kind === "text");
 
   const id = await withTransaction(async (client) => {
+    // text_status 'ok' even for an image-only EPUB (manga, scans): EPUBs
+    // are read in the text mode only, which shows a page without paragraphs
+    // as its image. 'none' would leave nothing to read.
     const { rows } = await client.query<{ id: number }>(
       `INSERT INTO books (base_url, book_id, title, slug, total_pages, source, toc, text_status, last_scanned_at)
-       VALUES ($1, $2, $3, $4, $5, 'epub', $6, $7, now())
+       VALUES ($1, $2, $3, $4, $5, 'epub', $6, 'ok', now())
        ON CONFLICT (base_url) DO NOTHING
        RETURNING id`,
-      [baseUrl, bookId, title, slugify(title, bookId), count, JSON.stringify(book.toc), hasText ? "ok" : "none"],
+      [baseUrl, bookId, title, slugify(title, bookId), count, JSON.stringify(book.toc)],
     );
     if (!rows[0]) return null; // uploaded at the same moment by someone else
     await client.query(
