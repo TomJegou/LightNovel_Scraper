@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { FolderIcon } from "lucide-react";
+import { FolderIcon, SparklesIcon } from "lucide-react";
 
 import { FormDialog } from "@/components/FormDialog";
 import { Button } from "@/components/ui/button";
@@ -11,9 +11,10 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { apiFetch, errorText } from "@/lib/api-client";
 import { flattenTree, subtreeIds } from "@/lib/folder-tree";
+import { suggestTitle } from "@/lib/suggest-title";
 import { cn } from "@/lib/utils";
 
-import { titleOf, type DialogState, type Folder } from "./model";
+import { titleOf, type DialogState, type Folder, type LibraryEntry } from "./model";
 
 /** Radio list of destinations: the root, then every folder, indented. */
 function FolderPicker({
@@ -66,12 +67,15 @@ function FolderPicker({
 export function ActionDialog({
   state,
   folders,
+  library,
   currentFolder,
   onDone,
   onClose,
 }: {
   state: DialogState;
   folders: Folder[];
+  /** The whole library, for the title suggestion of the Rename dialog. */
+  library: LibraryEntry[];
   currentFolder: number | null;
   onDone: () => void;
   onClose: () => void;
@@ -111,6 +115,13 @@ export function ActionDialog({
     case "rename-book": {
       const { entry } = state;
       const original = entry.originalTitle ?? entry.bookId;
+      // The volume put into the format the other books of its folder use.
+      const suggestion = suggestTitle(
+        { title: titleOf(entry), originalTitle: entry.originalTitle },
+        library
+          .filter((b) => b.id !== entry.id && !b.hidden && b.folderId === entry.folderId)
+          .map(titleOf),
+      );
       return (
         <FormDialog
           {...common}
@@ -144,6 +155,18 @@ export function ActionDialog({
               </Button>
             )}
           </p>
+          {suggestion && text.trim() !== suggestion && (
+            <div className="flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-xs">
+              <SparklesIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="text-muted-foreground">Suggested, like the rest of the folder: </span>
+                <span className="font-medium text-accent-foreground">{suggestion}</span>
+              </span>
+              <Button type="button" variant="outline" size="xs" onClick={() => setText(suggestion)}>
+                Use
+              </Button>
+            </div>
+          )}
         </FormDialog>
       );
     }

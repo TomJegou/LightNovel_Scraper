@@ -471,6 +471,7 @@ export default function Home() {
         <ActionDialog
           state={dialog}
           folders={folders}
+          library={library ?? []}
           currentFolder={currentFolder}
           onClose={() => setDialog(null)}
           onDone={() => {

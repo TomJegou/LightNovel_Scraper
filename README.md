@@ -31,7 +31,12 @@ renders them in a clean, keyboard-navigable viewer.
   books from their own view ("Show hidden" brings them back).
 - **Folders & renaming**: organise your library in folders and subfolders
   (drag & drop or "Move to…"), and give any book your own title. Both are
-  per user.
+  per user. The Rename dialog suggests a title in the format the other
+  books of the folder use (e.g. "Classroom of the Elite: Year 2 Vol. 7"),
+  so the A–Z sort keeps volumes in order (`src/lib/suggest-title.ts`): it
+  takes the volume number from the book's original title, the most common
+  "<prefix>Vol. N" of the folder, and suggests nothing when that prefix
+  names another series.
 - **EPUB upload**: drop `.epub` files on the home page (or pick them, on a
   phone). They are read in the text mode, with their illustrations and a
   chapter menu, and the original file can be downloaded back (see
@@ -742,6 +747,7 @@ src/
     ├── library.ts                     # Shared books + per-user layer and progress
     ├── security.ts                    # Allowlist, fetchUpstream, rate limit
     ├── session-cookie.ts              # Session cookie name and lifetime
+    ├── suggest-title.ts               # Title suggestion of the Rename dialog
     └── fliphtml5/
         ├── decoder.ts                 # WASM loader (vm sandbox)
         ├── deString.js                # Upstream Emscripten module (not modified)
